@@ -1,13 +1,13 @@
 package com.velodl.app.engine
 
 import android.content.Context
-import android.os.Environment
 import android.util.Log
 import com.velodl.app.data.DownloadConfig
 import com.velodl.app.data.ExtractedFormat
 import com.velodl.app.data.MediaPreview
 import com.velodl.app.data.MediaType
-import com.yausername.aria2c.Aria2c
+import com.velodl.app.data.VideoContainer
+import com.velodl.app.data.YouTubeClientMode
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -25,12 +25,12 @@ class YtDlpEngine(private val context: Context) {
     var initError: String? = null
         private set
 
+    @Synchronized
     fun init() {
         if (isInitialized) return
         try {
             YoutubeDL.getInstance().init(context)
             FFmpeg.getInstance().init(context)
-            runCatching { Aria2c.getInstance().init(context) }
             isInitialized = true
             initError = null
         } catch (e: Exception) {
@@ -39,14 +39,7 @@ class YtDlpEngine(private val context: Context) {
         }
     }
 
-    fun getOutputDirectory(): File {
-        val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        val veloDir = File(downloadsDir, "VeloDL")
-        if (!veloDir.exists()) {
-            veloDir.mkdirs()
-        }
-        return veloDir
-    }
+    fun getDisplaySaveFolder(): String = "Downloads/VeloDL"
 
     fun getVersion(): String {
         return runCatching {
@@ -54,8 +47,14 @@ class YtDlpEngine(private val context: Context) {
         }.getOrDefault("غير معروف")
     }
 
+    fun isVersionOutdated(version: String): Boolean {
+        val year = version.substringBefore('.').toIntOrNull() ?: return true
+        return year < 2026
+    }
+
     suspend fun updateEngine(nightly: Boolean): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            ensureInitialized()
             val channel = if (nightly) {
                 YoutubeDL.UpdateChannel._NIGHTLY
             } else {
@@ -64,101 +63,115 @@ class YtDlpEngine(private val context: Context) {
             val status = YoutubeDL.getInstance().updateYoutubeDL(context, channel)
             val newVersion = getVersion()
             when (status) {
-                YoutubeDL.UpdateStatus.DONE -> "تم التحديث بنجاح إلى الإصدار $newVersion"
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "المحرك محدّث بالفعل ($newVersion)"
-                else -> "اكتمل الفحص ($newVersion)"
+                YoutubeDL.UpdateStatus.DONE -> "تم تحديث yt-dlp إلى الإصدار $newVersion"
+                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "yt-dlp على أحدث إصدار ($newVersion)"
+                else -> "تم التحقق من الإصدار ($newVersion)"
             }
         }
     }
 
-    suspend fun fetchPreview(url: String, cookiesContent: String): Result<MediaPreview> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                ensureInitialized()
-                val request = YoutubeDLRequest(url.trim()).apply {
-                    addOption("--no-playlist")
-                    addOption("--no-warnings")
-                    applyCookies(this, cookiesContent)
-                }
-                val info = YoutubeDL.getInstance().getInfo(request)
-                val formats = info.formats
-                    ?.mapNotNull { fmt ->
-                        val id = fmt.formatId ?: return@mapNotNull null
-                        val ext = fmt.ext ?: "unknown"
-                        val vcodec = fmt.vcodec ?: "none"
-                        val acodec = fmt.acodec ?: "none"
-                        val isAudioOnly = vcodec == "none" && acodec != "none"
-                        val height = fmt.height
-                        val width = fmt.width
-                        val resolution = when {
-                            isAudioOnly -> "صوت ${fmt.abr}kbps"
-                            height > 0 -> "${height}p"
-                            width > 0 -> "${width}w"
-                            else -> fmt.formatNote ?: "غير محدد"
-                        }
-                        val size = if (fmt.fileSize > 0L) fmt.fileSize else fmt.fileSizeApproximate
-                        ExtractedFormat(
-                            formatId = id,
-                            ext = ext,
-                            resolution = resolution,
-                            note = fmt.formatNote ?: "",
-                            fileSizeBytes = size.coerceAtLeast(0L),
-                            isAudioOnly = isAudioOnly,
-                            vcodec = vcodec,
-                            acodec = acodec,
-                            fps = fmt.fps.takeIf { it > 0 }
-                        )
-                    }
-                    ?.filter { it.vcodec != "none" || it.acodec != "none" }
-                    ?.sortedWith(
-                        compareBy<ExtractedFormat> { it.isAudioOnly }
-                            .thenByDescending { it.resolution.substringBefore("p").toIntOrNull() ?: 0 }
-                            .thenByDescending { it.fileSizeBytes }
-                    )
-                    ?: emptyList()
-
-                MediaPreview(
-                    url = url.trim(),
-                    title = info.title?.takeIf { it.isNotBlank() } ?: "فيديو بدون عنوان",
-                    uploader = info.uploader ?: "",
-                    durationSeconds = info.duration.toLong().coerceAtLeast(0L),
-                    thumbnailUrl = info.thumbnail,
-                    isPlaylist = url.contains("list=", ignoreCase = true) ||
-                        url.contains("/playlist", ignoreCase = true),
-                    formats = formats
-                )
+    suspend fun fetchPreview(
+        url: String,
+        cookiesContent: String,
+        youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO
+    ): Result<MediaPreview> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureInitialized()
+            val request = YoutubeDLRequest(url.trim()).apply {
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--socket-timeout", "15")
+                applyYouTubeClient(this, youtubeClient)
+                applyCookies(this, cookiesContent)
             }
+            val info = YoutubeDL.getInstance().getInfo(request)
+            val formats = info.formats
+                ?.mapNotNull { fmt ->
+                    val id = fmt.formatId ?: return@mapNotNull null
+                    val ext = fmt.ext ?: "unknown"
+                    val vcodec = fmt.vcodec ?: "none"
+                    val acodec = fmt.acodec ?: "none"
+                    val isAudioOnly = vcodec == "none" && acodec != "none"
+                    val height = fmt.height
+                    val width = fmt.width
+                    val resolution = when {
+                        isAudioOnly -> if (fmt.abr > 0) "صوت ${fmt.abr}kbps" else "صوت"
+                        height > 0 -> "${height}p"
+                        width > 0 -> "${width}w"
+                        else -> fmt.formatNote ?: "غير محدد"
+                    }
+                    val size = if (fmt.fileSize > 0L) fmt.fileSize else fmt.fileSizeApproximate
+                    ExtractedFormat(
+                        formatId = id,
+                        ext = ext,
+                        resolution = resolution,
+                        height = height.coerceAtLeast(0),
+                        note = fmt.formatNote ?: "",
+                        fileSizeBytes = size.coerceAtLeast(0L),
+                        isAudioOnly = isAudioOnly,
+                        vcodec = vcodec,
+                        acodec = acodec,
+                        fps = fmt.fps.takeIf { it > 0 }
+                    )
+                }
+                ?.filter { it.vcodec != "none" || it.acodec != "none" }
+                ?.sortedWith(
+                    compareBy<ExtractedFormat> { it.isAudioOnly }
+                        .thenByDescending { it.height }
+                        .thenByDescending { it.fileSizeBytes }
+                )
+                ?: emptyList()
+
+            MediaPreview(
+                url = url.trim(),
+                title = info.title?.takeIf { it.isNotBlank() } ?: "فيديو بدون عنوان",
+                uploader = info.uploader ?: "",
+                durationSeconds = info.duration.toLong().coerceAtLeast(0L),
+                thumbnailUrl = info.thumbnail,
+                isPlaylist = url.contains("list=", ignoreCase = true) ||
+                    url.contains("/playlist", ignoreCase = true),
+                formats = formats
+            )
         }
+    }
 
     suspend fun executeDownload(
         processId: String,
         config: DownloadConfig,
         cookiesContent: String,
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
-    ): Result<String?> = withContext(Dispatchers.IO) {
-        runCatching {
+    ): Result<ExportedMedia> = withContext(Dispatchers.IO) {
+        val stagingDir = MediaExporter.createStagingDir(context, processId)
+        try {
             ensureInitialized()
-            val outDir = getOutputDirectory()
-            val request = buildDownloadRequest(config, outDir, cookiesContent)
-            var finalFilePath: String? = null
+            val request = buildDownloadRequest(config, stagingDir, cookiesContent)
+            var reportedPath: String? = null
 
             val response = YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
                 val cleanLine = line.trim()
                 if (cleanLine.startsWith(PATH_MARKER)) {
-                    finalFilePath = cleanLine.removePrefix(PATH_MARKER).trim()
+                    reportedPath = cleanLine.removePrefix(PATH_MARKER).trim()
                 }
                 onProgress(progress, etaInSeconds, cleanLine)
             }
 
-            if (finalFilePath == null) {
+            if (reportedPath == null) {
                 response.out
                     .lineSequence()
                     .map { it.trim() }
                     .lastOrNull { it.startsWith(PATH_MARKER) }
-                    ?.let { finalFilePath = it.removePrefix(PATH_MARKER).trim() }
+                    ?.let { reportedPath = it.removePrefix(PATH_MARKER).trim() }
             }
 
-            finalFilePath
+            onProgress(100f, 0L, "جاري حفظ الملف في Downloads/VeloDL...")
+            val exported = MediaExporter.exportFromStaging(context, stagingDir, reportedPath)
+                ?: throw IllegalStateException("اكتمل التنفيذ ولكن لم يتم العثور على ملف وسائط ناتج.")
+
+            Result.success(exported)
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            runCatching { stagingDir.deleteRecursively() }
         }
     }
 
@@ -168,22 +181,50 @@ class YtDlpEngine(private val context: Context) {
         }
     }
 
+    fun extractReadableError(rawMessage: String?): String {
+        if (rawMessage.isNullOrBlank()) return "حدث خطأ غير معروف أثناء التحميل"
+        val lines = rawMessage.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val errorLines = lines.filter { it.startsWith("ERROR:", ignoreCase = true) }
+        val candidate = when {
+            errorLines.isNotEmpty() -> errorLines.last().removePrefix("ERROR:").trim()
+            else -> lines.lastOrNull { !it.startsWith("WARNING:", ignoreCase = true) }
+                ?: lines.last()
+        }
+        return when {
+            candidate.contains("Sign in to confirm", ignoreCase = true) ->
+                "يطلب يوتيوب التحقق (Cookies) — أضف Cookies من الإعدادات أو سجّل الدخول في المتصفح المدمج."
+            candidate.contains("HTTP Error 403", ignoreCase = true) ->
+                "خطأ 403 من الخادم — حدّث yt-dlp من الإعدادات أو بدّل وضع YouTube Client."
+            candidate.contains("Permission denied", ignoreCase = true) ->
+                "تعذر الوصول للتخزين — حاول مرة أخرى بعد التحديث."
+            else -> candidate
+        }
+    }
+
     private fun buildDownloadRequest(
         config: DownloadConfig,
-        outDir: File,
+        stagingDir: File,
         cookiesContent: String
     ): YoutubeDLRequest {
         val request = YoutubeDLRequest(config.url.trim())
 
         val template = if (config.downloadPlaylist) {
-            "${outDir.absolutePath}/%(playlist_title,title)s/%(playlist_index)02d - %(title).120B.%(ext)s"
+            "%(playlist_index)02d - %(title).110B.%(ext)s"
         } else {
-            "${outDir.absolutePath}/%(title).150B [%(id)s].%(ext)s"
+            "%(title).140B.%(ext)s"
         }
 
+        request.addOption("-P", stagingDir.absolutePath)
         request.addOption("-o", template)
         request.addOption("--no-mtime")
+        request.addOption("--no-warnings")
+        request.addOption("--no-embed-info-json")
+        request.addOption("--force-overwrites")
+        request.addOption("--no-simulate")
+        request.addOption("--progress")
+        request.addOption("--newline")
         request.addOption("--print", "after_move:${PATH_MARKER}%(filepath)s")
+        request.addOption("-N", config.concurrentFragments.coerceIn(1, 8).toString())
 
         if (config.downloadPlaylist) {
             request.addOption("--yes-playlist")
@@ -191,10 +232,18 @@ class YtDlpEngine(private val context: Context) {
             request.addOption("--no-playlist")
         }
 
+        applyYouTubeClient(request, config.youtubeClient)
+
         if (config.mediaType == MediaType.AUDIO) {
             request.addOption("-x")
             request.addOption("--audio-format", config.audioContainer.ext)
-            request.addOption("--audio-quality", "0")
+            val audioQuality = when (config.audioBitrateKbps) {
+                128 -> "128K"
+                192 -> "192K"
+                320 -> "320K"
+                else -> "0"
+            }
+            request.addOption("--audio-quality", audioQuality)
             if (!config.customFormatId.isNullOrBlank()) {
                 request.addOption("-f", config.customFormatId)
             } else {
@@ -210,6 +259,9 @@ class YtDlpEngine(private val context: Context) {
                 else -> "bestvideo+bestaudio/best"
             }
             request.addOption("-f", formatSelector)
+            if (config.videoContainer == VideoContainer.MP4) {
+                request.addOption("-S", "ext:mp4:m4a")
+            }
             request.addOption("--merge-output-format", config.videoContainer.ext)
         }
 
@@ -218,6 +270,7 @@ class YtDlpEngine(private val context: Context) {
         }
         if (config.embedThumbnail) {
             request.addOption("--embed-thumbnail")
+            request.addOption("--convert-thumbnails", "jpg")
         }
         if (config.downloadSubtitles) {
             request.addOption("--write-subs")
@@ -230,10 +283,6 @@ class YtDlpEngine(private val context: Context) {
         if (config.useSponsorBlock) {
             request.addOption("--sponsorblock-remove", "sponsor,selfpromo,interaction")
         }
-        if (config.useAria2c) {
-            request.addOption("--downloader", "libaria2c.so")
-            request.addOption("--external-downloader-args", "aria2c:'--summary-interval=1'")
-        }
 
         applyCookies(request, cookiesContent)
 
@@ -244,6 +293,11 @@ class YtDlpEngine(private val context: Context) {
         }
 
         return request
+    }
+
+    private fun applyYouTubeClient(request: YoutubeDLRequest, mode: YouTubeClientMode) {
+        val client = mode.argValue ?: return
+        request.addOption("--extractor-args", "youtube:player_client=$client")
     }
 
     private fun applyCookies(request: YoutubeDLRequest, cookiesContent: String) {

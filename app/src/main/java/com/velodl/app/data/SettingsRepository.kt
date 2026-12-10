@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -23,7 +24,9 @@ class SettingsRepository(private val context: Context) {
         val EMBED_METADATA = booleanPreferencesKey("embed_metadata")
         val EMBED_THUMBNAIL = booleanPreferencesKey("embed_thumbnail")
         val SPONSOR_BLOCK = booleanPreferencesKey("sponsor_block")
-        val ARIA2C = booleanPreferencesKey("aria2c")
+        val AUTO_UPDATE_YTDLP = booleanPreferencesKey("auto_update_ytdlp")
+        val CONCURRENT_FRAGMENTS = intPreferencesKey("concurrent_fragments")
+        val YOUTUBE_CLIENT = stringPreferencesKey("youtube_client")
         val COOKIES = stringPreferencesKey("cookies")
     }
 
@@ -37,14 +40,18 @@ class SettingsRepository(private val context: Context) {
             } ?: VideoContainer.MP4,
             defaultAudioContainer = prefs[Keys.AUDIO_CONTAINER]?.let {
                 runCatching { AudioContainer.valueOf(it) }.getOrNull()
-            } ?: AudioContainer.M4A,
+            } ?: AudioContainer.MP3,
             defaultQuality = prefs[Keys.DEFAULT_QUALITY]?.let {
                 runCatching { QualityPreset.valueOf(it) }.getOrNull()
-            } ?: QualityPreset.FHD_1080,
+            } ?: QualityPreset.HD_720,
             embedMetadata = prefs[Keys.EMBED_METADATA] ?: true,
             embedThumbnail = prefs[Keys.EMBED_THUMBNAIL] ?: true,
             useSponsorBlock = prefs[Keys.SPONSOR_BLOCK] ?: false,
-            useAria2c = prefs[Keys.ARIA2C] ?: false,
+            autoUpdateYtDlp = prefs[Keys.AUTO_UPDATE_YTDLP] ?: true,
+            concurrentFragments = (prefs[Keys.CONCURRENT_FRAGMENTS] ?: 4).coerceIn(1, 8),
+            youtubeClient = prefs[Keys.YOUTUBE_CLIENT]?.let {
+                runCatching { YouTubeClientMode.valueOf(it) }.getOrNull()
+            } ?: YouTubeClientMode.AUTO,
             cookiesContent = prefs[Keys.COOKIES] ?: ""
         )
     }
@@ -81,8 +88,16 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.SPONSOR_BLOCK] = enabled }
     }
 
-    suspend fun updateAria2c(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.ARIA2C] = enabled }
+    suspend fun updateAutoUpdateYtDlp(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_UPDATE_YTDLP] = enabled }
+    }
+
+    suspend fun updateConcurrentFragments(count: Int) {
+        context.dataStore.edit { it[Keys.CONCURRENT_FRAGMENTS] = count.coerceIn(1, 8) }
+    }
+
+    suspend fun updateYoutubeClient(mode: YouTubeClientMode) {
+        context.dataStore.edit { it[Keys.YOUTUBE_CLIENT] = mode.name }
     }
 
     suspend fun updateCookies(content: String) {

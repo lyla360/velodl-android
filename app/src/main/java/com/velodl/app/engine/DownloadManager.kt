@@ -2,7 +2,7 @@ package com.velodl.app.engine
 
 import android.content.Context
 import android.content.Intent
-import android.media.MediaScannerConnection
+import android.net.Uri
 import androidx.core.content.ContextCompat
 import com.velodl.app.data.DownloadConfig
 import com.velodl.app.data.DownloadStatus
@@ -40,9 +40,10 @@ class DownloadManager(
         preview: MediaPreview? = null
     ): DownloadTask {
         val formatLabel = if (config.mediaType == MediaType.AUDIO) {
-            "صوت • ${config.audioContainer.label}"
+            val kbps = config.audioBitrateKbps?.let { " ${it}K" } ?: ""
+            "صوت • ${config.audioContainer.label}$kbps"
         } else {
-            val quality = config.customFormatId?.let { "ID:$it" } ?: config.qualityPreset.label
+            val quality = config.customFormatId?.let { "ID:$it" } ?: config.qualityPreset.shortLabel
             "فيديو • $quality • ${config.videoContainer.label}"
         }
 
@@ -52,6 +53,7 @@ class DownloadManager(
             uploader = preview?.uploader ?: "",
             thumbnailUrl = preview?.thumbnailUrl,
             formatLabel = formatLabel,
+            mediaType = config.mediaType,
             status = DownloadStatus.QUEUED,
             statusLine = "في قائمة الانتظار...",
             config = config
@@ -72,7 +74,8 @@ class DownloadManager(
             progress = 0f,
             etaSeconds = -1L,
             statusLine = "إعادة المحاولة...",
-            errorMessage = null
+            errorMessage = null,
+            fullErrorLog = null
         )
         val job = scope.launch {
             historyRepository.upsert(resetTask)
@@ -101,8 +104,14 @@ class DownloadManager(
         if (activeJobs.containsKey(taskId)) {
             cancelDownload(taskId)
         }
-        if (deleteFile && task?.outputPath != null) {
-            runCatching { File(task.outputPath).delete() }
+        if (deleteFile && task != null) {
+            runCatching {
+                if (!task.outputUri.isNullOrBlank()) {
+                    context.contentResolver.delete(Uri.parse(task.outputUri), null, null)
+                } else if (!task.outputPath.isNullOrBlank()) {
+                    File(task.outputPath).delete()
+                }
+            }
         }
         scope.launch {
             historyRepository.remove(taskId)
@@ -126,20 +135,27 @@ class DownloadManager(
                 )
             }
 
+            val mergedConfig = initialTask.config.copy(
+                concurrentFragments = settings.concurrentFragments,
+                youtubeClient = settings.youtubeClient
+            )
+
             val result = engine.executeDownload(
                 processId = taskId,
-                config = initialTask.config,
+                config = mergedConfig,
                 cookiesContent = settings.cookiesContent
             ) { progress, eta, line ->
                 val isMerging = line.contains("[Merger]", ignoreCase = true) ||
                     line.contains("[ExtractAudio]", ignoreCase = true) ||
                     line.contains("[EmbedThumbnail]", ignoreCase = true) ||
-                    line.contains("[Metadata]", ignoreCase = true)
+                    line.contains("[Metadata]", ignoreCase = true) ||
+                    line.contains("Downloads/VeloDL", ignoreCase = true)
 
                 val normalizedProgress = if (progress >= 0f) (progress / 100f).coerceIn(0f, 1f) else -1f
                 val displayLine = when {
-                    isMerging -> "جاري المعالجة والدمج عبر FFmpeg..."
-                    line.startsWith("VELODL_FILEPATH:") -> "جاري حفظ الملف النهائي..."
+                    line.contains("Downloads/VeloDL") -> line
+                    isMerging -> "جاري الدمج والمعالجة عبر FFmpeg..."
+                    line.startsWith("VELODL_FILEPATH:") -> "جاري نقل الملف النهائي..."
                     line.isNotBlank() -> line.take(90)
                     else -> "جاري التحميل..."
                 }
@@ -157,22 +173,11 @@ class DownloadManager(
             }
 
             result.fold(
-                onSuccess = { outputPath ->
-                    val file = outputPath?.let { File(it) }
-                    val size = if (file != null && file.exists()) file.length() else 0L
-                    val finalTitle = if (initialTask.title == initialTask.url && file != null) {
-                        file.nameWithoutExtension
+                onSuccess = { exported ->
+                    val finalTitle = if (initialTask.title == initialTask.url) {
+                        exported.fileName.substringBeforeLast('.')
                     } else {
                         initialTask.title
-                    }
-
-                    if (file != null && file.exists()) {
-                        MediaScannerConnection.scanFile(
-                            context,
-                            arrayOf(file.absolutePath),
-                            null,
-                            null
-                        )
                     }
 
                     historyRepository.updateTask(taskId) {
@@ -181,20 +186,24 @@ class DownloadManager(
                             status = DownloadStatus.COMPLETED,
                             progress = 1f,
                             etaSeconds = 0L,
-                            statusLine = "اكتمل التحميل بنجاح",
-                            outputPath = outputPath,
-                            fileSizeBytes = size
+                            statusLine = "محفوظ في ${exported.displayPath}",
+                            outputPath = exported.displayPath,
+                            outputUri = exported.uriString,
+                            mimeType = exported.mimeType,
+                            fileSizeBytes = exported.sizeBytes
                         )
                     }
                 },
                 onFailure = { error ->
                     val currentStatus = tasks.value.firstOrNull { it.id == taskId }?.status
                     if (currentStatus != DownloadStatus.CANCELED) {
+                        val rawError = error.message ?: "حدث خطأ غير متوقع"
                         historyRepository.updateTask(taskId) {
                             it.copy(
                                 status = DownloadStatus.FAILED,
                                 statusLine = "فشل التحميل",
-                                errorMessage = error.message ?: "حدث خطأ غير متوقع"
+                                errorMessage = engine.extractReadableError(rawError),
+                                fullErrorLog = rawError
                             )
                         }
                     }

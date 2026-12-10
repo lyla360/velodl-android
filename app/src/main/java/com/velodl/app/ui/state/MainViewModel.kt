@@ -1,6 +1,7 @@
 package com.velodl.app.ui.state
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.velodl.app.VeloDLApp
@@ -13,7 +14,9 @@ import com.velodl.app.data.MediaType
 import com.velodl.app.data.QualityPreset
 import com.velodl.app.data.ThemeMode
 import com.velodl.app.data.VideoContainer
+import com.velodl.app.data.YouTubeClientMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -26,22 +29,18 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-data class HomeUiState(
-    val urlInput: String = "",
-    val isFetchingInfo: Boolean = false,
+data class DownloadSheetState(
+    val isOpen: Boolean = false,
+    val url: String = "",
+    val isFetching: Boolean = false,
     val preview: MediaPreview? = null,
     val fetchError: String? = null,
-    val mediaType: MediaType = MediaType.VIDEO,
     val videoContainer: VideoContainer = VideoContainer.MP4,
-    val audioContainer: AudioContainer = AudioContainer.M4A,
-    val qualityPreset: QualityPreset = QualityPreset.FHD_1080,
-    val selectedFormatId: String? = null,
     val embedMetadata: Boolean = true,
     val embedThumbnail: Boolean = true,
     val downloadSubtitles: Boolean = false,
     val useSponsorBlock: Boolean = false,
     val downloadPlaylist: Boolean = false,
-    val useAria2c: Boolean = false,
     val customArgs: String = ""
 )
 
@@ -60,8 +59,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val tasks: StateFlow<List<DownloadTask>> = downloadManager.tasks
 
-    private val _homeState = MutableStateFlow(HomeUiState())
-    val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
+    private val _searchInput = MutableStateFlow("")
+    val searchInput: StateFlow<String> = _searchInput.asStateFlow()
+
+    private val _browserUrl = MutableStateFlow("https://m.youtube.com")
+    val browserUrl: StateFlow<String> = _browserUrl.asStateFlow()
+
+    private val _browserLoadTrigger = MutableStateFlow(0)
+    val browserLoadTrigger: StateFlow<Int> = _browserLoadTrigger.asStateFlow()
+
+    private val _sheetState = MutableStateFlow(DownloadSheetState())
+    val sheetState: StateFlow<DownloadSheetState> = _sheetState.asStateFlow()
 
     private val _ytDlpVersion = MutableStateFlow("جاري الفحص...")
     val ytDlpVersion: StateFlow<String> = _ytDlpVersion.asStateFlow()
@@ -72,41 +80,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _messages = MutableSharedFlow<String>()
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private var fetchJob: Job? = null
+
     init {
-        viewModelScope.launch {
-            val s = settingsRepo.settingsFlow.first()
-            _homeState.update {
-                it.copy(
-                    videoContainer = s.defaultVideoContainer,
-                    audioContainer = s.defaultAudioContainer,
-                    qualityPreset = s.defaultQuality,
-                    embedMetadata = s.embedMetadata,
-                    embedThumbnail = s.embedThumbnail,
-                    useSponsorBlock = s.useSponsorBlock,
-                    useAria2c = s.useAria2c
-                )
-            }
-        }
-        refreshEngineVersion()
+        initializeAndAutoUpdateEngine()
     }
 
-    fun refreshEngineVersion() {
+    private fun initializeAndAutoUpdateEngine() {
         viewModelScope.launch(Dispatchers.IO) {
             if (!engine.isInitialized) {
                 engine.init()
             }
-            _ytDlpVersion.value = engine.getVersion()
+            val currentVersion = engine.getVersion()
+            _ytDlpVersion.value = currentVersion
+
+            val currentSettings = settingsRepo.settingsFlow.first()
+            if (currentSettings.autoUpdateYtDlp && engine.isVersionOutdated(currentVersion)) {
+                _isUpdatingEngine.value = true
+                val res = engine.updateEngine(nightly = false)
+                _isUpdatingEngine.value = false
+                res.onSuccess { msg ->
+                    _ytDlpVersion.value = engine.getVersion()
+                    emitMessage(msg)
+                }
+            }
         }
     }
 
-    fun onUrlChange(newUrl: String) {
-        _homeState.update {
-            it.copy(
-                urlInput = newUrl,
-                fetchError = null,
-                preview = if (newUrl.trim() != it.preview?.url) null else it.preview,
-                selectedFormatId = if (newUrl.trim() != it.preview?.url) null else it.selectedFormatId
-            )
+    fun onSearchInputChange(value: String) {
+        _searchInput.value = value
+    }
+
+    fun looksLikeUrl(input: String): Boolean {
+        val t = input.trim()
+        return t.startsWith("http://", ignoreCase = true) ||
+            t.startsWith("https://", ignoreCase = true) ||
+            (t.contains('.') && !t.contains(' '))
+    }
+
+    fun submitSearchOrUrl(onOpenBrowser: () -> Unit) {
+        val raw = _searchInput.value.trim()
+        if (raw.isBlank()) return
+        if (looksLikeUrl(raw)) {
+            val normalized = if (raw.startsWith("http", ignoreCase = true)) raw else "https://$raw"
+            openDownloadSheet(normalized)
+        } else {
+            val encoded = Uri.encode(raw)
+            navigateBrowser("https://m.youtube.com/results?search_query=$encoded")
+            onOpenBrowser()
+        }
+    }
+
+    fun navigateBrowser(url: String) {
+        _browserUrl.value = url
+        _browserLoadTrigger.update { it + 1 }
+    }
+
+    fun onBrowserCurrentUrlChanged(url: String) {
+        if (url.isNotBlank()) {
+            _browserUrl.value = url
         }
     }
 
@@ -114,38 +146,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val urlRegex = Regex("""https?://\S+""")
         val extracted = urlRegex.find(rawText)?.value ?: rawText.trim()
         if (extracted.isNotBlank()) {
-            onUrlChange(extracted)
-            fetchPreview()
+            _searchInput.value = extracted
+            openDownloadSheet(extracted)
         }
     }
 
-    fun fetchPreview() {
-        val url = _homeState.value.urlInput.trim()
-        if (url.isBlank()) {
+    fun openDownloadSheet(url: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) {
             emitMessage("الرجاء إدخال رابط فيديو أولاً")
             return
         }
-        viewModelScope.launch {
-            _homeState.update {
-                it.copy(isFetchingInfo = true, fetchError = null, selectedFormatId = null)
-            }
-            val cookies = settings.value.cookiesContent
-            val result = engine.fetchPreview(url, cookies)
+        val currentSettings = settings.value
+        _sheetState.value = DownloadSheetState(
+            isOpen = true,
+            url = cleanUrl,
+            isFetching = true,
+            preview = null,
+            fetchError = null,
+            videoContainer = currentSettings.defaultVideoContainer,
+            embedMetadata = currentSettings.embedMetadata,
+            embedThumbnail = currentSettings.embedThumbnail,
+            useSponsorBlock = currentSettings.useSponsorBlock,
+            downloadPlaylist = cleanUrl.contains("list=", ignoreCase = true)
+        )
+
+        fetchJob?.cancel()
+        fetchJob = viewModelScope.launch {
+            val result = engine.fetchPreview(
+                url = cleanUrl,
+                cookiesContent = currentSettings.cookiesContent,
+                youtubeClient = currentSettings.youtubeClient
+            )
             result.fold(
                 onSuccess = { preview ->
-                    _homeState.update {
-                        it.copy(
-                            isFetchingInfo = false,
-                            preview = preview,
-                            fetchError = null
-                        )
+                    _sheetState.update {
+                        it.copy(isFetching = false, preview = preview, fetchError = null)
                     }
                 },
                 onFailure = { error ->
-                    _homeState.update {
+                    _sheetState.update {
                         it.copy(
-                            isFetchingInfo = false,
-                            fetchError = error.message ?: "تعذر جلب معلومات الرابط"
+                            isFetching = false,
+                            fetchError = engine.extractReadableError(error.message)
                         )
                     }
                 }
@@ -153,91 +196,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setMediaType(type: MediaType) {
-        _homeState.update { it.copy(mediaType = type, selectedFormatId = null) }
+    fun dismissDownloadSheet() {
+        fetchJob?.cancel()
+        _sheetState.update { it.copy(isOpen = false) }
     }
 
-    fun setVideoContainer(container: VideoContainer) {
-        _homeState.update { it.copy(videoContainer = container) }
-    }
+    fun setSheetVideoContainer(c: VideoContainer) = _sheetState.update { it.copy(videoContainer = c) }
+    fun toggleSheetEmbedMetadata(v: Boolean) = _sheetState.update { it.copy(embedMetadata = v) }
+    fun toggleSheetEmbedThumbnail(v: Boolean) = _sheetState.update { it.copy(embedThumbnail = v) }
+    fun toggleSheetSubtitles(v: Boolean) = _sheetState.update { it.copy(downloadSubtitles = v) }
+    fun toggleSheetSponsorBlock(v: Boolean) = _sheetState.update { it.copy(useSponsorBlock = v) }
+    fun toggleSheetPlaylist(v: Boolean) = _sheetState.update { it.copy(downloadPlaylist = v) }
+    fun setSheetCustomArgs(v: String) = _sheetState.update { it.copy(customArgs = v) }
 
-    fun setAudioContainer(container: AudioContainer) {
-        _homeState.update { it.copy(audioContainer = container) }
-    }
-
-    fun setQualityPreset(preset: QualityPreset) {
-        _homeState.update { it.copy(qualityPreset = preset, selectedFormatId = null) }
-    }
-
-    fun setSelectedFormatId(formatId: String?) {
-        _homeState.update { it.copy(selectedFormatId = formatId) }
-    }
-
-    fun toggleEmbedMetadata(enabled: Boolean) {
-        _homeState.update { it.copy(embedMetadata = enabled) }
-    }
-
-    fun toggleEmbedThumbnail(enabled: Boolean) {
-        _homeState.update { it.copy(embedThumbnail = enabled) }
-    }
-
-    fun toggleSubtitles(enabled: Boolean) {
-        _homeState.update { it.copy(downloadSubtitles = enabled) }
-    }
-
-    fun toggleSponsorBlock(enabled: Boolean) {
-        _homeState.update { it.copy(useSponsorBlock = enabled) }
-    }
-
-    fun togglePlaylist(enabled: Boolean) {
-        _homeState.update { it.copy(downloadPlaylist = enabled) }
-    }
-
-    fun toggleAria2c(enabled: Boolean) {
-        _homeState.update { it.copy(useAria2c = enabled) }
-    }
-
-    fun setCustomArgs(args: String) {
-        _homeState.update { it.copy(customArgs = args) }
-    }
-
-    fun startDownload(): Boolean {
-        val state = _homeState.value
-        val url = state.urlInput.trim()
-        if (url.isBlank()) {
-            emitMessage("الرجاء لصق رابط الفيديو أولاً")
-            return false
-        }
-
+    fun startQuickAudioDownload(container: AudioContainer, bitrateKbps: Int? = null) {
+        val st = _sheetState.value
+        val appSettings = settings.value
         val config = DownloadConfig(
-            url = url,
-            mediaType = state.mediaType,
-            videoContainer = state.videoContainer,
-            audioContainer = state.audioContainer,
-            qualityPreset = state.qualityPreset,
-            customFormatId = state.selectedFormatId,
-            embedMetadata = state.embedMetadata,
-            embedThumbnail = state.embedThumbnail,
-            downloadSubtitles = state.downloadSubtitles,
-            useSponsorBlock = state.useSponsorBlock,
-            downloadPlaylist = state.downloadPlaylist,
-            useAria2c = state.useAria2c,
-            customArgs = state.customArgs
+            url = st.url,
+            mediaType = MediaType.AUDIO,
+            audioContainer = container,
+            audioBitrateKbps = bitrateKbps,
+            embedMetadata = st.embedMetadata,
+            embedThumbnail = st.embedThumbnail,
+            useSponsorBlock = st.useSponsorBlock,
+            downloadPlaylist = st.downloadPlaylist,
+            concurrentFragments = appSettings.concurrentFragments,
+            youtubeClient = appSettings.youtubeClient,
+            customArgs = st.customArgs
         )
+        downloadManager.enqueueDownload(config, st.preview)
+        dismissDownloadSheet()
+        emitMessage("بدأ تحميل الصوت (${container.label})")
+    }
 
-        downloadManager.enqueueDownload(config, state.preview)
-        emitMessage("تمت إضافة التحميل إلى الطابور")
-        return true
+    fun startQuickVideoDownload(preset: QualityPreset, customFormatId: String? = null) {
+        val st = _sheetState.value
+        val appSettings = settings.value
+        val config = DownloadConfig(
+            url = st.url,
+            mediaType = MediaType.VIDEO,
+            videoContainer = st.videoContainer,
+            qualityPreset = preset,
+            customFormatId = customFormatId,
+            embedMetadata = st.embedMetadata,
+            embedThumbnail = st.embedThumbnail,
+            downloadSubtitles = st.downloadSubtitles,
+            useSponsorBlock = st.useSponsorBlock,
+            downloadPlaylist = st.downloadPlaylist,
+            concurrentFragments = appSettings.concurrentFragments,
+            youtubeClient = appSettings.youtubeClient,
+            customArgs = st.customArgs
+        )
+        downloadManager.enqueueDownload(config, st.preview)
+        dismissDownloadSheet()
+        emitMessage("بدأ تحميل الفيديو (${preset.shortLabel})")
     }
 
     fun cancelDownload(taskId: String) = downloadManager.cancelDownload(taskId)
-
     fun retryDownload(task: DownloadTask) = downloadManager.retryDownload(task)
-
-    fun deleteTask(taskId: String, deleteFile: Boolean = false) {
-        downloadManager.deleteTask(taskId, deleteFile)
-    }
-
+    fun deleteTask(taskId: String, deleteFile: Boolean = false) = downloadManager.deleteTask(taskId, deleteFile)
     fun clearFinishedTasks() = downloadManager.clearFinished()
 
     fun updateYtDlp(nightly: Boolean) {
@@ -258,7 +276,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun getOutputPathDisplay(): String = engine.getOutputDirectory().absolutePath
+    fun getOutputPathDisplay(): String = engine.getDisplaySaveFolder()
 
     // Settings mutations
     fun updateThemeMode(mode: ThemeMode) = viewModelScope.launch { settingsRepo.updateThemeMode(mode) }
@@ -269,7 +287,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateDefaultEmbedMetadata(e: Boolean) = viewModelScope.launch { settingsRepo.updateEmbedMetadata(e) }
     fun updateDefaultEmbedThumbnail(e: Boolean) = viewModelScope.launch { settingsRepo.updateEmbedThumbnail(e) }
     fun updateDefaultSponsorBlock(e: Boolean) = viewModelScope.launch { settingsRepo.updateSponsorBlock(e) }
-    fun updateDefaultAria2c(e: Boolean) = viewModelScope.launch { settingsRepo.updateAria2c(e) }
+    fun updateAutoUpdateYtDlp(e: Boolean) = viewModelScope.launch { settingsRepo.updateAutoUpdateYtDlp(e) }
+    fun updateConcurrentFragments(c: Int) = viewModelScope.launch { settingsRepo.updateConcurrentFragments(c) }
+    fun updateYoutubeClient(m: YouTubeClientMode) = viewModelScope.launch { settingsRepo.updateYoutubeClient(m) }
     fun updateCookies(content: String) = viewModelScope.launch {
         settingsRepo.updateCookies(content)
         emitMessage("تم حفظ ملف الـ Cookies")

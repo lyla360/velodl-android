@@ -1,27 +1,17 @@
-# VeloDL — تطبيق أندرويد عصري لتحميل الفيديوهات (yt-dlp + FFmpeg)
+# VeloDL v2.0 — Snaptube-Style Open-Source Video Downloader (yt-dlp + FFmpeg)
 
-تطبيق أندرويد مفتوح المصدر مبني بـ **Kotlin + Jetpack Compose + Material 3** ويعتمد على محرك `io.github.junkfood02.youtubedl-android` (`yt-dlp` + `FFmpeg` + `Aria2c`).
+تطبيق أندرويد عصري ومفتوح المصدر بدون إعلانات، مصمم بأسلوب وتجربة **Snaptube** ومبني بـ **Kotlin + Jetpack Compose + Material 3** على محرك `yt-dlp` (تحديث تلقائي لآخر إصدار 2026) و`FFmpeg`.
 
-## المميزات الرئيسية
+## المميزات الرئيسية (v2.0)
 
-- **واجهة Material 3 حديثة (Material You)**: دعم الألوان الديناميكية (Android 12+)، الوضع الداكن والفاتح، ودعم كامل للغة العربية (RTL).
-- **اختيار دقيق للصيغ والجودات**:
-  - فيديو (`MP4`, `MKV`, `WEBM`) من 360p حتى 4K (2160p) مع إمكانية جلب كل الصيغ المستخرجة واختيار صيغة محددة مع عرض الحجم.
-  - استخراج صوت (`MP3`, `M4A`, `OPUS`, `FLAC`) بأعلى جودة.
-- **تكامل كامل مع FFmpeg**: دمج الفيديو والصوت تلقائياً، تضمين البيانات الوصفية (Metadata)، تضمين الصورة المصغرة (Thumbnail)، والترجمات (Subtitles).
-- **ميزات متقدمة**:
-  - دعم **SponsorBlock** لتخطي الإعلانات والمقاطع الدعائية.
-  - دعم قوائم التشغيل (**Playlists**) وتسريع التحميل عبر **Aria2c**.
-  - دعم أوامر `yt-dlp` المخصصة وملف **Cookies** للفيديوهات المقيدة.
-  - تحديث محرك `yt-dlp` مباشرة من داخل التطبيق (Stable / Nightly).
-- **التحميل في الخلفية والمشاركة المباشرة**:
-  - خدمة خلفية (`ForegroundService`) مع إشعار حي لنسبة التقدم والوقت المتبقي.
-  - دعم المشاركة المباشرة (**Share Sheet**) من YouTube و TikTok و Instagram و X والمتصفح.
-  - فتح ومشاركة الملفات المحمّلة مباشرة وإضافتها تلقائياً للمعرض (`MediaScanner`).
-
-## بناء ملف APK عبر GitHub Actions
-
-المشروع مجهز بملف `.github/workflows/build-apk.yml`:
-1. ارفع المشروع إلى مستودع GitHub.
-2. سيعمل GitHub Actions تلقائياً عند كل `push` على `main` ويبني ملفات APK (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `universal`).
-3. حمّل الملف من تبويب **Actions → VeloDL-debug-apks**، أو ادفع Tag (مثل `v1.0.0`) لإنشاء GitHub Release تلقائياً.
+- **تجربة Snaptube المتكاملة بدون إعلانات**:
+  - شريط بحث ذكي: ابحث في يوتيوب مباشرة أو الصق أي رابط للتحميل الفوري.
+  - شبكة مواقع سريعة (YouTube, TikTok, Instagram, Facebook, X, SoundCloud, Reddit, Vimeo).
+  - **متصفح مدمج (WebView)** مع **زر التحميل العائم** الذي يلتقط رابط الفيديو تلقائياً.
+  - **نافذة جودات منبثقة (Bottom Sheet)** مقسمة لصوت (`MP3 128K/320K`, `M4A`, `OPUS`) وفيديو (`360p` حتى `4K`) مع عرض الحجم التقريبي.
+- **إصلاح كامل لأندرويد 11–15 ومحرك `yt-dlp`**:
+  - حفظ الملفات عبر **`MediaStore`** في `Downloads/VeloDL` بدون أي مشاكل صلاحيات (`Scoped Storage`).
+  - **تحديث تلقائي لـ `yt-dlp`** لأحدث إصدار عند فتح التطبيق + اختيار وضع توافق يوتيوب (`Player Client`) + `Cookies`.
+  - دعم `--convert-thumbnails jpg` لتضمين الصور المصغرة دون أخطاء، وعرض السجل الكامل مع زر نسخ عند أي خطأ.
+- **حجم مضغوط (Release + R8)**:
+  - إزالة `material-icons-extended` و`aria2c` (استبداله بـ `-N 4` المدمج) + تفعيل R8 Minify & ShrinkResources + رفع `arm64-v8a` منفصلاً.

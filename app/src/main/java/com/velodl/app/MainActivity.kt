@@ -12,7 +12,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
@@ -41,6 +40,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.velodl.app.data.DownloadStatus
+import com.velodl.app.ui.components.AppIcons
+import com.velodl.app.ui.components.SnaptubeDownloadSheet
+import com.velodl.app.ui.screens.BrowserScreen
 import com.velodl.app.ui.screens.DownloadsScreen
 import com.velodl.app.ui.screens.HomeScreen
 import com.velodl.app.ui.screens.SettingsScreen
@@ -113,7 +115,10 @@ class MainActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VeloDLRootScreen(viewModel: MainViewModel) {
-    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+    val searchInput by viewModel.searchInput.collectAsStateWithLifecycle()
+    val browserUrl by viewModel.browserUrl.collectAsStateWithLifecycle()
+    val browserLoadTrigger by viewModel.browserLoadTrigger.collectAsStateWithLifecycle()
+    val sheetState by viewModel.sheetState.collectAsStateWithLifecycle()
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val ytDlpVersion by viewModel.ytDlpVersion.collectAsStateWithLifecycle()
@@ -139,18 +144,20 @@ private fun VeloDLRootScreen(viewModel: MainViewModel) {
 
     Scaffold(
         topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Text(
-                        text = when (selectedTab) {
-                            0 -> "VeloDL"
-                            1 -> "التحميلات"
-                            else -> "الإعدادات"
-                        },
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            )
+            if (selectedTab != 1) {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Text(
+                            text = when (selectedTab) {
+                                0 -> "VeloDL"
+                                2 -> "ملفاتي"
+                                else -> "الإعدادات"
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                )
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
@@ -164,6 +171,12 @@ private fun VeloDLRootScreen(viewModel: MainViewModel) {
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
+                    icon = { Icon(AppIcons.Browser, contentDescription = "المتصفح") },
+                    label = { Text("المتصفح") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
                     icon = {
                         BadgedBox(
                             badge = {
@@ -172,14 +185,14 @@ private fun VeloDLRootScreen(viewModel: MainViewModel) {
                                 }
                             }
                         ) {
-                            Icon(Icons.Rounded.Download, contentDescription = "التحميلات")
+                            Icon(AppIcons.Folder, contentDescription = "ملفاتي")
                         }
                     },
-                    label = { Text("التحميلات") }
+                    label = { Text("ملفاتي") }
                 )
                 NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Rounded.Settings, contentDescription = "الإعدادات") },
                     label = { Text("الإعدادات") }
                 )
@@ -188,17 +201,28 @@ private fun VeloDLRootScreen(viewModel: MainViewModel) {
     ) { innerPadding ->
         when (selectedTab) {
             0 -> HomeScreen(
-                state = homeState,
+                searchInput = searchInput,
+                tasks = tasks,
+                ytDlpVersion = ytDlpVersion,
+                isUpdatingEngine = isUpdatingEngine,
                 viewModel = viewModel,
-                onDownloadStarted = { selectedTab = 1 },
+                onOpenBrowser = { selectedTab = 1 },
+                onOpenFilesTab = { selectedTab = 2 },
                 modifier = Modifier.padding(innerPadding)
             )
-            1 -> DownloadsScreen(
+            1 -> BrowserScreen(
+                targetUrl = browserUrl,
+                loadTrigger = browserLoadTrigger,
+                onUrlChanged = viewModel::onBrowserCurrentUrlChanged,
+                onDownloadClick = { url -> viewModel.openDownloadSheet(url) },
+                modifier = Modifier.padding(innerPadding)
+            )
+            2 -> DownloadsScreen(
                 tasks = tasks,
                 viewModel = viewModel,
                 modifier = Modifier.padding(innerPadding)
             )
-            2 -> SettingsScreen(
+            3 -> SettingsScreen(
                 settings = settings,
                 ytDlpVersion = ytDlpVersion,
                 isUpdatingEngine = isUpdatingEngine,
@@ -207,4 +231,11 @@ private fun VeloDLRootScreen(viewModel: MainViewModel) {
             )
         }
     }
+
+    // Global Snaptube Quality Bottom Sheet (accessible from Home, Browser, and Share Sheet)
+    SnaptubeDownloadSheet(
+        state = sheetState,
+        viewModel = viewModel,
+        onDownloadQueued = { selectedTab = 2 }
+    )
 }

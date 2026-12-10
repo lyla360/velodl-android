@@ -2,9 +2,11 @@ package com.velodl.app.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,20 +21,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.DownloadDone
-import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -41,11 +47,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -53,10 +66,19 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.velodl.app.data.DownloadStatus
 import com.velodl.app.data.DownloadTask
+import com.velodl.app.data.MediaType
+import com.velodl.app.ui.components.AppIcons
 import com.velodl.app.ui.components.formatBytes
 import com.velodl.app.ui.components.formatEta
 import com.velodl.app.ui.state.MainViewModel
 import java.io.File
+
+private enum class FilesFilter(val label: String) {
+    ALL("الكل"),
+    ACTIVE("جاري التحميل"),
+    VIDEO("فيديو"),
+    AUDIO("صوت")
+}
 
 @Composable
 fun DownloadsScreen(
@@ -65,79 +87,142 @@ fun DownloadsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var selectedFilter by remember { mutableStateOf(FilesFilter.ALL) }
+    var inspectedErrorTask by remember { mutableStateOf<DownloadTask?>(null) }
+
+    val filteredTasks = remember(tasks, selectedFilter) {
+        when (selectedFilter) {
+            FilesFilter.ALL -> tasks
+            FilesFilter.ACTIVE -> tasks.filter {
+                it.status == DownloadStatus.QUEUED ||
+                    it.status == DownloadStatus.FETCHING ||
+                    it.status == DownloadStatus.DOWNLOADING ||
+                    it.status == DownloadStatus.MERGING
+            }
+            FilesFilter.VIDEO -> tasks.filter { it.mediaType == MediaType.VIDEO }
+            FilesFilter.AUDIO -> tasks.filter { it.mediaType == MediaType.AUDIO }
+        }
+    }
+
     val hasFinished = tasks.any {
         it.status == DownloadStatus.COMPLETED ||
             it.status == DownloadStatus.FAILED ||
             it.status == DownloadStatus.CANCELED
     }
 
-    if (tasks.isEmpty()) {
-        Box(
-            modifier = modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
+    Column(modifier = modifier.fillMaxSize()) {
+        // Snaptube-style My Files Filter Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.padding(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DownloadDone,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                    modifier = Modifier.size(64.dp)
-                )
-                Text(
-                    text = "لا توجد تحميلات حتى الآن",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "الصق أي رابط من الصفحة الرئيسية أو شاركه مباشرة من التطبيقات الأخرى",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            FilesFilter.entries.forEach { filter ->
+                FilterChip(
+                    selected = selectedFilter == filter,
+                    onClick = { selectedFilter = filter },
+                    label = { Text(filter.label) }
                 )
             }
-        }
-        return
-    }
-
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (hasFinished) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "إجمالي العناصر: ${tasks.size}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    TextButton(onClick = viewModel::clearFinishedTasks) {
-                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("مسح المكتمل")
-                    }
+            if (hasFinished) {
+                Spacer(Modifier.width(4.dp))
+                TextButton(onClick = viewModel::clearFinishedTasks) {
+                    Text("مسح المكتمل")
                 }
             }
         }
 
-        items(tasks, key = { it.id }) { task ->
-            DownloadTaskCard(
-                task = task,
-                onCancel = { viewModel.cancelDownload(task.id) },
-                onRetry = { viewModel.retryDownload(task) },
-                onDelete = { viewModel.deleteTask(task.id, deleteFile = false) },
-                onOpen = { task.outputPath?.let { openMediaFile(context, it) } },
-                onShare = { task.outputPath?.let { shareMediaFile(context, it) } }
-            )
+        if (filteredTasks.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(32.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Folder,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                        modifier = Modifier.size(64.dp)
+                    )
+                    Text(
+                        text = "لا توجد ملفات في هذا القسم",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "تصفح المواقع من الرئيسية أو المتصفح واضغط زر التحميل لاختيار الجودة",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(filteredTasks, key = { it.id }) { task ->
+                    DownloadTaskCard(
+                        task = task,
+                        onCancel = { viewModel.cancelDownload(task.id) },
+                        onRetry = { viewModel.retryDownload(task) },
+                        onDelete = { viewModel.deleteTask(task.id, deleteFile = false) },
+                        onOpen = { openMediaFile(context, task) },
+                        onShare = { shareMediaFile(context, task) },
+                        onInspectError = { inspectedErrorTask = task }
+                    )
+                }
+            }
         }
+    }
+
+    inspectedErrorTask?.let { failedTask ->
+        val fullLog = failedTask.fullErrorLog ?: failedTask.errorMessage ?: "لا توجد تفاصيل إضافية"
+        AlertDialog(
+            onDismissRequest = { inspectedErrorTask = null },
+            title = { Text("تفاصيل سجل الخطأ") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = fullLog,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    clipboard.setText(AnnotatedString(fullLog))
+                    Toast.makeText(context, "تم نسخ سجل الخطأ", Toast.LENGTH_SHORT).show()
+                    inspectedErrorTask = null
+                }) {
+                    Text("نسخ الخطأ")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { inspectedErrorTask = null }) {
+                    Text("إغلاق")
+                }
+            }
+        )
     }
 }
 
@@ -148,7 +233,8 @@ private fun DownloadTaskCard(
     onRetry: () -> Unit,
     onDelete: () -> Unit,
     onOpen: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onInspectError: () -> Unit
 ) {
     val isActive = task.status == DownloadStatus.QUEUED ||
         task.status == DownloadStatus.FETCHING ||
@@ -186,8 +272,8 @@ private fun DownloadTaskCard(
                         Icon(
                             imageVector = when (task.status) {
                                 DownloadStatus.COMPLETED -> Icons.Rounded.CheckCircle
-                                DownloadStatus.FAILED -> Icons.Rounded.ErrorOutline
-                                else -> Icons.Rounded.PlayArrow
+                                DownloadStatus.FAILED -> Icons.Rounded.Warning
+                                else -> if (task.mediaType == MediaType.AUDIO) AppIcons.Music else AppIcons.Video
                             },
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary
@@ -273,18 +359,25 @@ private fun DownloadTaskCard(
                         )
                     }
                     FilledTonalIconButton(onClick = onCancel) {
-                        Icon(Icons.Rounded.Cancel, contentDescription = "إلغاء")
+                        Icon(Icons.Rounded.Close, contentDescription = "إلغاء")
                     }
                 }
             } else {
                 if (task.status == DownloadStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = task.errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = task.errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                 }
 
                 Row(
@@ -294,7 +387,7 @@ private fun DownloadTaskCard(
                 ) {
                     Text(
                         text = when (task.status) {
-                            DownloadStatus.COMPLETED -> "مكتمل"
+                            DownloadStatus.COMPLETED -> "مكتمل • Downloads/VeloDL"
                             DownloadStatus.FAILED -> "فشل"
                             DownloadStatus.CANCELED -> "ملغي"
                             else -> ""
@@ -308,8 +401,13 @@ private fun DownloadTaskCard(
                         fontWeight = FontWeight.SemiBold
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (task.status == DownloadStatus.COMPLETED && !task.outputPath.isNullOrBlank()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (task.status == DownloadStatus.COMPLETED &&
+                            (!task.outputUri.isNullOrBlank() || !task.outputPath.isNullOrBlank())
+                        ) {
                             AssistChip(
                                 onClick = onOpen,
                                 label = { Text("تشغيل") },
@@ -321,6 +419,15 @@ private fun DownloadTaskCard(
                                 Icon(Icons.Rounded.Share, contentDescription = "مشاركة")
                             }
                         } else {
+                            if (task.status == DownloadStatus.FAILED) {
+                                AssistChip(
+                                    onClick = onInspectError,
+                                    label = { Text("السجل") },
+                                    leadingIcon = {
+                                        Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    }
+                                )
+                            }
                             IconButton(onClick = onRetry) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = "إعادة المحاولة")
                             }
@@ -335,37 +442,52 @@ private fun DownloadTaskCard(
     }
 }
 
-private fun openMediaFile(context: Context, path: String) {
-    val file = File(path)
-    if (!file.exists()) {
-        Toast.makeText(context, "الملف غير موجود على الجهاز", Toast.LENGTH_SHORT).show()
+private fun resolveTaskUriAndMime(context: Context, task: DownloadTask): Pair<Uri, String>? {
+    if (!task.outputUri.isNullOrBlank()) {
+        val uri = Uri.parse(task.outputUri)
+        val mime = task.mimeType ?: context.contentResolver.getType(uri) ?: "*/*"
+        return uri to mime
+    }
+    if (!task.outputPath.isNullOrBlank()) {
+        val file = File(task.outputPath)
+        if (file.exists()) {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val mime = task.mimeType
+                ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase())
+                ?: "*/*"
+            return uri to mime
+        }
+    }
+    return null
+}
+
+private fun openMediaFile(context: Context, task: DownloadTask) {
+    val pair = runCatching { resolveTaskUriAndMime(context, task) }.getOrNull()
+    if (pair == null) {
+        Toast.makeText(context, "الملف غير موجود في Downloads/VeloDL", Toast.LENGTH_SHORT).show()
         return
     }
     runCatching {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
+            setDataAndType(pair.first, pair.second)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "فتح الملف باستخدام"))
     }.onFailure {
-        Toast.makeText(context, "لا يوجد تطبيق مناسب لفتح هذا الملف", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "لا يوجد مشغل مناسب لفتح هذا الملف", Toast.LENGTH_SHORT).show()
     }
 }
 
-private fun shareMediaFile(context: Context, path: String) {
-    val file = File(path)
-    if (!file.exists()) {
-        Toast.makeText(context, "الملف غير موجود على الجهاز", Toast.LENGTH_SHORT).show()
+private fun shareMediaFile(context: Context, task: DownloadTask) {
+    val pair = runCatching { resolveTaskUriAndMime(context, task) }.getOrNull()
+    if (pair == null) {
+        Toast.makeText(context, "الملف غير موجود", Toast.LENGTH_SHORT).show()
         return
     }
     runCatching {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mime
-            putExtra(Intent.EXTRA_STREAM, uri)
+            type = pair.second
+            putExtra(Intent.EXTRA_STREAM, pair.first)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "مشاركة الملف"))
