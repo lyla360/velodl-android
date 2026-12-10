@@ -13,8 +13,8 @@ android {
         applicationId = "com.velodl.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 6
-        versionName = "3.1.0"
+        versionCode = 7
+        versionName = "3.1.1"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -30,11 +30,28 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("VELODL_KEYSTORE_FILE")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("VELODL_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("VELODL_KEY_ALIAS")
+                keyPassword = System.getenv("VELODL_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            val ksPath = System.getenv("VELODL_KEYSTORE_FILE")
+            signingConfig = if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

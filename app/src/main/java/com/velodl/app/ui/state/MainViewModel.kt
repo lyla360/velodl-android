@@ -267,6 +267,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             emitMessage("الرجاء إدخال رابط فيديو أولاً")
             return
         }
+        val lower = cleanUrl.lowercase().trimEnd('/')
+        if (lower == "https://www.tiktok.com/foryou" ||
+            lower == "https://m.tiktok.com/foryou" ||
+            lower == "https://www.tiktok.com" ||
+            lower == "https://www.tiktok.com/following"
+        ) {
+            emitMessage("شغّل الفيديو أولاً أو اضغط «مشاركة ← نسخ الرابط» لالتقاط رابط الفيديو المحدد")
+            return
+        }
 
         cancelActivePreviewProcess()
 

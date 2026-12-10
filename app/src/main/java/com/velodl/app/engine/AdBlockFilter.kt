@@ -6,7 +6,10 @@ import java.io.ByteArrayInputStream
 
 /**
  * Built-in AdBlocker + PWA Standalone Shell CSS/JS injector.
- * Removes "Open App" pills/banners, hides ads, and enforces dark mode on YouTube mobile.
+ * Permanently removes "Open App" banners & full-screen app-install popups on:
+ * - YouTube ("Open App" header button & promo banners)
+ * - TikTok ("Get the full app experience / Open TikTok" blocking modal & top "Open app" pill)
+ * - Instagram ("Use the Instagram app / Open in app / Switch to the App" banners & popups)
  */
 object AdBlockFilter {
 
@@ -67,12 +70,6 @@ object AdBlockFilter {
         return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
     }
 
-    /**
-     * Injects clean PWA styling & DOM MutationObserver to:
-     * 1. Permanently remove "Open App" / "فتح التطبيق" header buttons & app-promo banners
-     * 2. Hide and auto-skip ads
-     * 3. Enforce dark surface polish on YouTube mobile when app is in dark mode
-     */
     fun buildPwaInjectionScript(adBlockEnabled: Boolean, forceDark: Boolean): String {
         val adCss = if (adBlockEnabled) {
             """
@@ -108,8 +105,12 @@ object AdBlockFilter {
             ytm-mobile-topbar-renderer button[aria-label*="فتح التطبيق"],
             .smartbanner,
             [data-e2e="open-app-banner"],
+            [data-e2e="modal-open-app"],
+            a[href*="download-link"],
             [class*="OpenInApp"],
-            [class*="AppBanner"] {
+            [class*="AppBanner"],
+            [class*="DivOpenApp"],
+            [class*="AppInstallBanner"] {
                 display: none !important;
             }
             $adCss
@@ -131,29 +132,98 @@ object AdBlockFilter {
                     }
                     st.textContent = `$pwaCss`;
 
-                    function hideOpenAppButtons() {
-                        var rx = /^(open app|get app|use app|open in app|use the app|فتح التطبيق|تثبيت التطبيق|افتح التطبيق)$/i;
-                        var nodes = document.querySelectorAll('ytm-mobile-topbar-renderer button, ytm-mobile-topbar-renderer a, header button, header a, ytm-button-renderer, button-view-model');
+                    var host = (location.hostname || '').toLowerCase();
+
+                    function nukeAppUpsells() {
+                        // 1. Hide YouTube / TikTok / Instagram "Open App" header pills & buttons
+                        var btnRx = /^(open app|get app|use app|open in app|use the app|open tiktok|open instagram|get the app|switch to the app|فتح التطبيق|تثبيت التطبيق|افتح التطبيق|استخدام التطبيق)$/i;
+                        var nodes = document.querySelectorAll('ytm-mobile-topbar-renderer button, ytm-mobile-topbar-renderer a, header button, header a, nav button, nav a, ytm-button-renderer, button-view-model, [role="button"]');
                         for (var i = 0; i < nodes.length; i++) {
                             var el = nodes[i];
                             var txt = (el.innerText || el.textContent || '').trim();
                             var aria = (el.getAttribute('aria-label') || '').trim();
                             var href = (el.getAttribute('href') || '').toLowerCase();
-                            if (rx.test(txt) || rx.test(aria) || href.indexOf('open_app') !== -1 || href.indexOf('app_promo') !== -1) {
+                            if (btnRx.test(txt) || btnRx.test(aria) || href.indexOf('open_app') !== -1 || href.indexOf('app_promo') !== -1 || href.indexOf('download-link') !== -1) {
                                 var wrapper = el.closest('ytm-button-renderer, button-view-model, ytm-open-app-button-renderer') || el;
                                 wrapper.style.setProperty('display', 'none', 'important');
                             }
                         }
+
+                        // 2. Kill TikTok "Get the full app experience / Open TikTok" full-screen blocking modal
+                        if (host.indexOf('tiktok.com') !== -1) {
+                            var ttDialogs = document.querySelectorAll('[role="dialog"], [class*="Modal"], [class*="modal"], [class*="Overlay"], [class*="Popup"], [class*="DivContainer"], div');
+                            for (var j = 0; j < ttDialogs.length; j++) {
+                                var d = ttDialogs[j];
+                                if (!d || d === document.body || d === document.documentElement) continue;
+                                var t = (d.innerText || '').trim();
+                                if (t.length > 0 && t.length < 320 &&
+                                    (t.indexOf('Get the full app experience') !== -1 ||
+                                     t.indexOf('Enjoy more videos and great features on the app') !== -1 ||
+                                     t.indexOf('Open TikTok') !== -1 ||
+                                     t.indexOf('احصل على تجربة التطبيق الكاملة') !== -1 ||
+                                     t.indexOf('استمتع بمزيد من الفيديوهات') !== -1)) {
+                                    // Walk up to the fixed full-screen backdrop wrapper if present
+                                    var target = d;
+                                    var p = d.parentElement;
+                                    while (p && p !== document.body) {
+                                        var cs = getComputedStyle(p);
+                                        if (cs.position === 'fixed' && parseInt(cs.zIndex || '0', 10) >= 10) {
+                                            target = p;
+                                        }
+                                        p = p.parentElement;
+                                    }
+                                    target.style.setProperty('display', 'none', 'important');
+                                    target.style.setProperty('pointer-events', 'none', 'important');
+                                    document.body.style.setProperty('overflow', 'auto', 'important');
+                                    document.documentElement.style.setProperty('overflow', 'auto', 'important');
+                                }
+                            }
+                        }
+
+                        // 3. Kill Instagram "Use the Instagram app / Open in app / Get the app" popups & banners
+                        if (host.indexOf('instagram.com') !== -1) {
+                            var igNodes = document.querySelectorAll('[role="dialog"], [role="presentation"], section, div');
+                            for (var k = 0; k < igNodes.length; k++) {
+                                var box = igNodes[k];
+                                if (!box || box === document.body || box === document.documentElement) continue;
+                                var txtIg = (box.innerText || '').trim();
+                                if (txtIg.length > 0 && txtIg.length < 360 &&
+                                    (txtIg.indexOf('Use the Instagram app') !== -1 ||
+                                     txtIg.indexOf('Get the Instagram app') !== -1 ||
+                                     txtIg.indexOf('Open in the Instagram app') !== -1 ||
+                                     txtIg.indexOf('Open Instagram') !== -1 ||
+                                     txtIg.indexOf('Switch to the App') !== -1 ||
+                                     txtIg.indexOf('استخدام تطبيق Instagram') !== -1 ||
+                                     txtIg.indexOf('افتح في تطبيق Instagram') !== -1)) {
+                                    // Try clicking "Not now" / "Continue on web" first if present
+                                    var dismissBtn = Array.from(box.querySelectorAll('button, a, [role="button"]')).find(function(b) {
+                                        var bt = (b.innerText || '').trim().toLowerCase();
+                                        return bt === 'not now' || bt === 'continue on web' || bt === 'ليس الآن' || bt === 'المتابعة على الويب';
+                                    });
+                                    if (dismissBtn) {
+                                        dismissBtn.click();
+                                    } else {
+                                        var csIg = getComputedStyle(box);
+                                        if (csIg.position === 'fixed' || box.getAttribute('role') === 'dialog' || box.getAttribute('role') === 'presentation') {
+                                            box.style.setProperty('display', 'none', 'important');
+                                            box.style.setProperty('pointer-events', 'none', 'important');
+                                            document.body.style.setProperty('overflow', 'auto', 'important');
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    hideOpenAppButtons();
+                    nukeAppUpsells();
                     if (!window.__veloOpenAppObserver) {
                         window.__veloOpenAppObserver = new MutationObserver(function() {
-                            hideOpenAppButtons();
+                            nukeAppUpsells();
                         });
                         if (document.body) {
                             window.__veloOpenAppObserver.observe(document.body, { childList: true, subtree: true });
                         }
+                        setInterval(nukeAppUpsells, 1200);
                     }
 
                     ${if (adBlockEnabled) """

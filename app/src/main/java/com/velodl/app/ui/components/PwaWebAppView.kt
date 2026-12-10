@@ -86,6 +86,7 @@ fun PwaWebAppView(
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var currentUrl by remember { mutableStateOf(initialUrl) }
+    var lastTikTokItemId by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(false) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -146,6 +147,10 @@ fun PwaWebAppView(
                         setSupportMultipleWindows(false)
                         allowFileAccess = true
                         cacheMode = WebSettings.LOAD_DEFAULT
+                        // Strip Android WebView "; wv" token so TikTok, Instagram & YouTube serve clean standard web experience
+                        userAgentString = userAgentString
+                            .replace("; wv)", ")")
+                            .replace("Version/4.0 ", "")
                     }
 
                     val cm = CookieManager.getInstance()
@@ -196,7 +201,15 @@ fun PwaWebAppView(
                             view: WebView?,
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
-                            if (adBlockEnabled && AdBlockFilter.isAdRequest(request?.url?.toString())) {
+                            val reqUrl = request?.url?.toString()
+                            if (reqUrl != null && reqUrl.contains("tiktok", ignoreCase = true)) {
+                                val idMatch = Regex("""(?:item_id|aweme_id|group_id|video_id)=(7\d{17,19})|/video/(7\d{17,19})""").find(reqUrl)
+                                val foundId = idMatch?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }
+                                if (foundId != null) {
+                                    lastTikTokItemId = foundId
+                                }
+                            }
+                            if (adBlockEnabled && AdBlockFilter.isAdRequest(reqUrl)) {
                                 return AdBlockFilter.emptyBlockedResponse()
                             }
                             return super.shouldInterceptRequest(view, request)
@@ -350,9 +363,58 @@ fun PwaWebAppView(
                                                 if (d < bestDist) { bestDist = d; bestVid = vids[i]; }
                                             }
                                         }
-                                        var container = bestVid ? bestVid.closest('article, [data-e2e="recommend-list-item-container"], [class*="ItemContainer"], div[id*="grid-item"]') : null;
+                                        var foundId = null;
+                                        var container = bestVid ? bestVid.closest('article, section, [data-e2e="recommend-list-item-container"], [class*="ItemContainer"], [class*="DivItemContainer"], div[id*="xgwrapper"]') : null;
+
+                                        // 1. Direct /video/ link inside active card
                                         var link = container ? container.querySelector('a[href*="/video/"], a[href*="/photo/"]') : document.querySelector('a[href*="/video/"], a[href*="/photo/"]');
-                                        if (link && link.href) u = link.href;
+                                        if (link && link.href) {
+                                            u = link.href;
+                                        } else {
+                                            // 2. XGPlayer wrapper id="xgwrapper-0-7412345678901234567"
+                                            var xg = bestVid ? bestVid.closest('[id^="xgwrapper-"]') : document.querySelector('[id^="xgwrapper-"]');
+                                            if (xg && xg.id) {
+                                                var mXg = xg.id.match(/(7\d{17,19})/);
+                                                if (mXg) foundId = mXg[1];
+                                            }
+                                            // 3. Scan container HTML / attributes for 19-digit TikTok item ID
+                                            if (!foundId && container) {
+                                                var mDom = container.innerHTML.match(/\b(7\d{18})\b/);
+                                                if (mDom) foundId = mDom[1];
+                                            }
+                                            // 4. Scan page rehydration JSON for first feed item
+                                            if (!foundId) {
+                                                var rehyd = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
+                                                if (rehyd && rehyd.textContent) {
+                                                    var mJson = rehyd.textContent.match(/"id"\s*:\s*"(7\d{18})"/);
+                                                    if (mJson) foundId = mJson[1];
+                                                }
+                                            }
+                                            if (foundId) {
+                                                var authorLink = container ? container.querySelector('a[href*="/@"]') : null;
+                                                var handle = '@i';
+                                                if (authorLink && authorLink.getAttribute('href')) {
+                                                    var hm = authorLink.getAttribute('href').match(/\/(@[A-Za-z0-9._-]+)/);
+                                                    if (hm) handle = hm[1];
+                                                }
+                                                u = 'https://www.tiktok.com/' + handle + '/video/' + foundId;
+                                            }
+                                        }
+                                    } else if (u.indexOf('instagram.com') !== -1 && u.indexOf('/reel/') === -1 && u.indexOf('/p/') === -1) {
+                                        var igVids = document.querySelectorAll('video');
+                                        var igBest = null;
+                                        var igDist = 999999;
+                                        var igMid = window.innerHeight / 2;
+                                        for (var k = 0; k < igVids.length; k++) {
+                                            var rk = igVids[k].getBoundingClientRect();
+                                            if (rk.height > 80) {
+                                                var dk = Math.abs((rk.top + rk.bottom)/2 - igMid);
+                                                if (dk < igDist) { igDist = dk; igBest = igVids[k]; }
+                                            }
+                                        }
+                                        var igArt = igBest ? igBest.closest('article, section, main') : null;
+                                        var igLink = igArt ? igArt.querySelector('a[href*="/reel/"], a[href*="/p/"]') : null;
+                                        if (igLink && igLink.href) u = igLink.href;
                                     }
                                 } catch(e) {}
                                 return JSON.stringify({url: u, title: t});
@@ -362,16 +424,25 @@ fun PwaWebAppView(
                             val parsed = runCatching {
                                 if (raw.isNullOrBlank() || raw == "null") null
                                 else {
-                                    // Unquote JS string literal
                                     val unescaped = JSONObject("{\"v\":$raw}").getString("v")
                                     JSONObject(unescaped)
                                 }
                             }.getOrNull()
 
-                            val liveUrl = parsed?.optString("url")
+                            var liveUrl = parsed?.optString("url")
                                 ?.takeIf { it.startsWith("http", ignoreCase = true) }
                                 ?: wv.url
                                 ?: currentUrl
+
+                            // Fallback to network-sniffed TikTok item_id if JS still returned /foryou
+                            if (liveUrl.contains("tiktok.com", ignoreCase = true) &&
+                                !liveUrl.contains("/video/", ignoreCase = true) &&
+                                !liveUrl.contains("/photo/", ignoreCase = true) &&
+                                !lastTikTokItemId.isNullOrBlank()
+                            ) {
+                                liveUrl = "https://www.tiktok.com/@i/video/$lastTikTokItemId"
+                            }
+
                             val liveTitle = parsed?.optString("title")
                                 ?.takeIf { it.isNotBlank() }
                                 ?: wv.title
