@@ -1,10 +1,15 @@
 package com.velodl.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +31,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,6 +60,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +95,7 @@ fun HomeScreen(
 ) {
     // Sub-tabs matching Snaptube exact top navigation: Search | YouTube | Music | More
     var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var isTopBarHidden by rememberSaveable { mutableStateOf(false) }
     var showAddPwaDialog by remember { mutableStateOf(false) }
 
     // If a standalone PWA app was launched from More/Music, render it full-screen inside the tab!
@@ -95,7 +104,8 @@ fun HomeScreen(
             initialUrl = activeStandalonePwa.url,
             appTitle = activeStandalonePwa.name,
             adBlockEnabled = settings.adBlockEnabled,
-            onDownloadClick = { url -> viewModel.openDownloadSheet(url) },
+            themeMode = settings.themeMode,
+            onDownloadClick = { url, title -> viewModel.openDownloadSheet(url, title) },
             onCloseApp = viewModel::closeStandalonePwa,
             modifier = modifier
         )
@@ -109,39 +119,56 @@ fun HomeScreen(
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Horizontal Sub-Tabs (Search | YouTube | Music | More) with Golden Indicator
-            val subTabs = listOf("بحث", "YouTube", "موسيقى", "المزيد")
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
+            // Auto-hiding Top Horizontal Sub-Tabs (Search | YouTube | Music | More)
+            val showTopBar = selectedSubTab != 1 || !isTopBarHidden
+            AnimatedVisibility(
+                visible = showTopBar,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
             ) {
-                subTabs.forEachIndexed { index, label ->
-                    val isSelected = selectedSubTab == index
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { selectedSubTab = index }
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) MaterialTheme.colorScheme.onBackground
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        Box(
+                val subTabs = listOf("بحث", "YouTube", "موسيقى", "المزيد")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(selectedSubTab) {
+                            if (selectedSubTab == 1) {
+                                detectVerticalDragGestures { _, dragAmount ->
+                                    if (dragAmount < -14f) isTopBarHidden = true
+                                }
+                            }
+                        }
+                        .padding(top = 10.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    subTabs.forEachIndexed { index, label ->
+                        val isSelected = selectedSubTab == index
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
-                                .width(34.dp)
-                                .height(2.5.dp)
-                                .clip(RoundedCornerShape(99.dp))
-                                .background(if (isSelected) VeloGold else Color.Transparent)
-                        )
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    selectedSubTab = index
+                                    if (index != 1) isTopBarHidden = false
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.onBackground
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(34.dp)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(if (isSelected) VeloGold else Color.Transparent)
+                            )
+                        }
                     }
                 }
             }
@@ -156,16 +183,45 @@ fun HomeScreen(
                     modifier = Modifier.weight(1f)
                 )
 
-                // Standalone Embedded YouTube PWA App (zero browser chrome!)
-                1 -> PwaWebAppView(
-                    initialUrl = youtubeUrl,
-                    loadTrigger = youtubeLoadTrigger,
-                    appTitle = null,
-                    adBlockEnabled = settings.adBlockEnabled,
-                    onUrlChanged = viewModel::onYouTubeUrlChanged,
-                    onDownloadClick = { url -> viewModel.openDownloadSheet(url) },
-                    modifier = Modifier.weight(1f)
-                )
+                // Standalone Embedded YouTube PWA App (zero browser chrome + swipe/tap top-bar handle!)
+                1 -> Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    PwaWebAppView(
+                        initialUrl = youtubeUrl,
+                        loadTrigger = youtubeLoadTrigger,
+                        appTitle = null,
+                        adBlockEnabled = settings.adBlockEnabled,
+                        themeMode = settings.themeMode,
+                        onUrlChanged = viewModel::onYouTubeUrlChanged,
+                        onScrollHideTopBar = { hide -> isTopBarHidden = hide },
+                        onDownloadClick = { url, title -> viewModel.openDownloadSheet(url, title) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // Sleek tiny pull/tap handle at top-center to show or hide top sub-tabs anytime
+                    Surface(
+                        shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
+                        color = Color(0xBB16161B),
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures { _, dragAmount ->
+                                    if (dragAmount > 10f) isTopBarHidden = false
+                                    else if (dragAmount < -10f) isTopBarHidden = true
+                                }
+                            }
+                            .clickable { isTopBarHidden = !isTopBarHidden }
+                    ) {
+                        Icon(
+                            imageVector = if (isTopBarHidden) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = "إظهار/إخفاء الشريط العلوي",
+                            tint = VeloGold,
+                            modifier = Modifier
+                                .padding(horizontal = 14.dp, vertical = 1.dp)
+                                .size(18.dp)
+                        )
+                    }
+                }
 
                 2 -> MusicHubView(
                     isConvertingAudio = isConvertingAudio,

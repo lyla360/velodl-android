@@ -77,62 +77,82 @@ class YtDlpEngine(private val context: Context) {
         url: String,
         cookiesContent: String,
         autoSyncBrowserCookies: Boolean = true,
-        youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO
+        youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO,
+        processId: String? = null
     ): Result<MediaPreview> = withContext(Dispatchers.IO) {
         runCatching {
             ensureInitialized()
             val mergedCookies = BrowserCookieBridge.buildMergedCookies(url, cookiesContent, autoSyncBrowserCookies)
             val request = YoutubeDLRequest(url.trim()).apply {
+                addOption("--dump-json")
                 addOption("--no-playlist")
                 addOption("--no-warnings")
-                addOption("--socket-timeout", "15")
+                addOption("--no-check-certificates")
+                addOption("--socket-timeout", "10")
                 applyYouTubeClient(this, youtubeClient)
                 applyCookies(this, mergedCookies)
             }
-            val info = YoutubeDL.getInstance().getInfo(request)
-            val formats = info.formats
-                ?.mapNotNull { fmt ->
-                    val id = fmt.formatId ?: return@mapNotNull null
-                    val ext = fmt.ext ?: "unknown"
-                    val vcodec = fmt.vcodec ?: "none"
-                    val acodec = fmt.acodec ?: "none"
+            val response = YoutubeDL.getInstance().execute(request, processId)
+            val jsonLine = response.out.lineSequence()
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("{") }
+                ?: throw IllegalStateException("تعذر قراءة بيانات الفيديو")
+            val root = JSONObject(jsonLine)
+
+            val formats = mutableListOf<ExtractedFormat>()
+            val fmtArray = root.optJSONArray("formats")
+            if (fmtArray != null) {
+                for (i in 0 until fmtArray.length()) {
+                    val fmt = fmtArray.optJSONObject(i) ?: continue
+                    val id = fmt.optString("format_id", "").ifBlank { continue }
+                    val ext = fmt.optString("ext", "unknown")
+                    val vcodec = fmt.optString("vcodec", "none")
+                    val acodec = fmt.optString("acodec", "none")
+                    if (vcodec == "none" && acodec == "none") continue
                     val isAudioOnly = vcodec == "none" && acodec != "none"
-                    val height = fmt.height
-                    val width = fmt.width
+                    val height = fmt.optInt("height", 0)
+                    val width = fmt.optInt("width", 0)
+                    val abr = fmt.optDouble("abr", 0.0).toInt()
+                    val fps = fmt.optDouble("fps", 0.0).toInt().takeIf { it > 0 }
+                    val note = fmt.optString("format_note", "")
                     val resolution = when {
-                        isAudioOnly -> if (fmt.abr > 0) "صوت ${fmt.abr}kbps" else "صوت"
+                        isAudioOnly -> if (abr > 0) "صوت ${abr}kbps" else "صوت"
                         height > 0 -> "${height}p"
                         width > 0 -> "${width}w"
-                        else -> fmt.formatNote ?: "غير محدد"
+                        else -> note.ifBlank { "غير محدد" }
                     }
-                    val size = if (fmt.fileSize > 0L) fmt.fileSize else fmt.fileSizeApproximate
-                    ExtractedFormat(
-                        formatId = id,
-                        ext = ext,
-                        resolution = resolution,
-                        height = height.coerceAtLeast(0),
-                        note = fmt.formatNote ?: "",
-                        fileSizeBytes = size.coerceAtLeast(0L),
-                        isAudioOnly = isAudioOnly,
-                        vcodec = vcodec,
-                        acodec = acodec,
-                        fps = fmt.fps.takeIf { it > 0 }
+                    val fs = fmt.optLong("filesize", 0L)
+                    val fsApprox = fmt.optLong("filesize_approx", 0L)
+                    val size = (if (fs > 0L) fs else fsApprox).coerceAtLeast(0L)
+                    formats.add(
+                        ExtractedFormat(
+                            formatId = id,
+                            ext = ext,
+                            resolution = resolution,
+                            height = height.coerceAtLeast(0),
+                            note = note,
+                            fileSizeBytes = size,
+                            isAudioOnly = isAudioOnly,
+                            vcodec = vcodec,
+                            acodec = acodec,
+                            fps = fps
+                        )
                     )
                 }
-                ?.filter { it.vcodec != "none" || it.acodec != "none" }
-                ?.sortedWith(
-                    compareBy<ExtractedFormat> { it.isAudioOnly }
-                        .thenByDescending { it.height }
-                        .thenByDescending { it.fileSizeBytes }
-                )
-                ?: emptyList()
+            }
+
+            formats.sortWith(
+                compareBy<ExtractedFormat> { it.isAudioOnly }
+                    .thenByDescending { it.height }
+                    .thenByDescending { it.fileSizeBytes }
+            )
 
             MediaPreview(
                 url = url.trim(),
-                title = info.title?.takeIf { it.isNotBlank() } ?: "فيديو بدون عنوان",
-                uploader = info.uploader ?: "",
-                durationSeconds = info.duration.toLong().coerceAtLeast(0L),
-                thumbnailUrl = info.thumbnail,
+                title = root.optString("title", "").ifBlank { "فيديو بدون عنوان" },
+                uploader = root.optString("uploader", "").ifBlank { root.optString("channel", "") },
+                durationSeconds = root.optDouble("duration", 0.0).toLong().coerceAtLeast(0L),
+                thumbnailUrl = root.optString("thumbnail", "").ifBlank { null },
                 isPlaylist = url.contains("list=", ignoreCase = true) ||
                     url.contains("/playlist", ignoreCase = true),
                 formats = formats
@@ -280,6 +300,7 @@ class YtDlpEngine(private val context: Context) {
         request.addOption("-o", template)
         request.addOption("--no-mtime")
         request.addOption("--no-warnings")
+        request.addOption("--no-check-certificates")
         request.addOption("--no-embed-info-json")
         request.addOption("--force-overwrites")
         request.addOption("--no-simulate")

@@ -23,6 +23,7 @@ import com.velodl.app.data.VaultFileItem
 import com.velodl.app.data.VideoContainer
 import com.velodl.app.data.YouTubeClientMode
 import com.velodl.app.engine.AudioPlayerState
+import com.velodl.app.engine.FastPreviewFetcher
 import com.velodl.app.engine.LocalAudioConverter
 import com.velodl.app.engine.VaultManager
 import com.velodl.app.engine.WhatsAppStatusManager
@@ -41,6 +42,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class DownloadSheetState(
     val isOpen: Boolean = false,
@@ -130,6 +132,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     private var fetchJob: Job? = null
+    private var fastFetchJob: Job? = null
+    @Volatile
+    private var activePreviewProcessId: String? = null
+    private val previewCache = ConcurrentHashMap<String, MediaPreview>()
 
     init {
         initializeAndAutoUpdateEngine()
@@ -254,43 +260,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Download Quality + Trimmer Bottom Sheet
-    fun openDownloadSheet(url: String) {
+    // Download Quality + Trimmer Bottom Sheet (Instant 2-stage preview + cancellable yt-dlp!)
+    fun openDownloadSheet(url: String, initialTitle: String? = null) {
         val cleanUrl = url.trim()
         if (cleanUrl.isBlank()) {
             emitMessage("الرجاء إدخال رابط فيديو أولاً")
             return
         }
+
+        cancelActivePreviewProcess()
+
         val currentSettings = settings.value
+        val cached = previewCache[cleanUrl]
+        val instantStub = cached ?: FastPreviewFetcher.buildInstantLocalStub(cleanUrl, initialTitle)
+        val initialDur = (cached?.durationSeconds ?: 60L).coerceAtLeast(10L)
+
         _sheetState.value = DownloadSheetState(
             isOpen = true,
             url = cleanUrl,
-            isFetching = true,
-            preview = null,
+            isFetching = cached == null,
+            preview = instantStub,
             fetchError = null,
             videoContainer = currentSettings.defaultVideoContainer,
             trimEnabled = false,
             trimStartSec = 0L,
-            trimEndSec = 60L,
+            trimEndSec = initialDur,
             embedMetadata = currentSettings.embedMetadata,
             embedThumbnail = currentSettings.embedThumbnail,
             useSponsorBlock = currentSettings.useSponsorBlock,
             downloadPlaylist = cleanUrl.contains("list=", ignoreCase = true)
         )
 
-        fetchJob?.cancel()
+        if (cached != null) return
+
+        // Stage 1 (~250ms): Lightweight HTTP oEmbed preview (zero Python startup delay!)
+        fastFetchJob = viewModelScope.launch {
+            val fast = FastPreviewFetcher.fetchFastOEmbed(cleanUrl)
+            if (fast != null) {
+                _sheetState.update { st ->
+                    if (st.url != cleanUrl) st
+                    else if (st.preview != null && st.preview.formats.isNotEmpty()) st
+                    else st.copy(preview = fast)
+                }
+            }
+        }
+
+        // Stage 2 (background, instantly cancellable): Full yt-dlp duration + format size estimates
+        val pid = "preview_${UUID.randomUUID()}"
+        activePreviewProcessId = pid
         fetchJob = viewModelScope.launch {
             val result = engine.fetchPreview(
                 url = cleanUrl,
                 cookiesContent = currentSettings.cookiesContent,
                 autoSyncBrowserCookies = currentSettings.autoSyncBrowserCookies,
-                youtubeClient = currentSettings.youtubeClient
+                youtubeClient = currentSettings.youtubeClient,
+                processId = pid
             )
+            if (activePreviewProcessId == pid) activePreviewProcessId = null
             result.fold(
                 onSuccess = { preview ->
+                    previewCache[cleanUrl] = preview
                     val dur = preview.durationSeconds.coerceAtLeast(10L)
-                    _sheetState.update {
-                        it.copy(
+                    _sheetState.update { st ->
+                        if (st.url != cleanUrl) st
+                        else st.copy(
                             isFetching = false,
                             preview = preview,
                             fetchError = null,
@@ -300,10 +333,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 },
                 onFailure = { error ->
-                    _sheetState.update {
-                        it.copy(
+                    _sheetState.update { st ->
+                        if (st.url != cleanUrl) st
+                        else st.copy(
                             isFetching = false,
-                            fetchError = engine.extractReadableError(error.message)
+                            // Don't show scary error if fast preview already succeeded or user cancelled
+                            fetchError = if (st.preview != null) null else engine.extractReadableError(error.message)
                         )
                     }
                 }
@@ -311,8 +346,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun dismissDownloadSheet() {
+    private fun cancelActivePreviewProcess() {
+        fastFetchJob?.cancel()
         fetchJob?.cancel()
+        activePreviewProcessId?.let { pid ->
+            engine.cancel(pid)
+            activePreviewProcessId = null
+        }
+    }
+
+    fun dismissDownloadSheet() {
+        cancelActivePreviewProcess()
         _sheetState.update { it.copy(isOpen = false) }
     }
 
@@ -346,6 +390,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             youtubeClient = appSettings.youtubeClient,
             customArgs = st.customArgs
         )
+        cancelActivePreviewProcess()
         downloadManager.enqueueDownload(config, st.preview)
         dismissDownloadSheet()
         emitMessage("بدأ تحميل الصوت في الخلفية (${container.label})")
@@ -371,6 +416,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             youtubeClient = appSettings.youtubeClient,
             customArgs = st.customArgs
         )
+        cancelActivePreviewProcess()
         downloadManager.enqueueDownload(config, st.preview)
         dismissDownloadSheet()
         emitMessage("بدأ تحميل الفيديو في الخلفية (${preset.shortLabel})")

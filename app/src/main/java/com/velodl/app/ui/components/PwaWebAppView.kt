@@ -15,22 +15,22 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,17 +50,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.velodl.app.data.ThemeMode
 import com.velodl.app.engine.AdBlockFilter
 import com.velodl.app.ui.theme.VeloGold
 import com.velodl.app.ui.theme.VeloGoldOn
+import org.json.JSONObject
 
 /**
- * Full-screen Standalone Embedded PWA Container (zero browser URL chrome!).
- * Runs YouTube and other platforms as isolated native-like PWAs inside VeloDL with:
- * - Built-in AdBlocker + "Open in App" banner removal
- * - Native fullscreen video playback (CustomView)
- * - Persistent Cookies auto-synced with yt-dlp
- * - Hardware Back navigation + Golden Floating Download Button
+ * Full-screen Standalone Embedded PWA Container (zero browser chrome).
+ * - Permanently removes YouTube "Open App" pill & banners
+ * - Forces YouTube OLED Dark Mode when app is dark
+ * - Reads LIVE window.location.href & document.title on download tap (fixes SPA stale URL bug)
+ * - Compact circular golden download icon (⬇) so titles are never covered
+ * - Reports scroll direction for auto-hiding the top tabs bar
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -69,21 +71,30 @@ fun PwaWebAppView(
     loadTrigger: Int = 0,
     appTitle: String? = null,
     adBlockEnabled: Boolean = true,
+    themeMode: ThemeMode = ThemeMode.DARK,
     onUrlChanged: (String) -> Unit = {},
-    onDownloadClick: (String) -> Unit,
+    onScrollHideTopBar: (Boolean) -> Unit = {},
+    onDownloadClick: (url: String, liveTitle: String?) -> Unit,
     onCloseApp: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val forceDark = when (themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
+
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var currentUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
+    var currentUrl by remember { mutableStateOf(initialUrl) }
     var progress by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(false) }
     var canGoBack by remember { mutableStateOf(false) }
-    var lastTrigger by remember { mutableIntStateOf(-1) }
+    var lastTrigger by remember { mutableIntStateOf(loadTrigger) }
     var fullscreenView by remember { mutableStateOf<View?>(null) }
     var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
-    LaunchedEffect(loadTrigger, initialUrl) {
+    // Only reload when loadTrigger explicitly increments (e.g. user ran a new Search)
+    LaunchedEffect(loadTrigger) {
         if (loadTrigger != lastTrigger && webViewRef != null) {
             lastTrigger = loadTrigger
             webViewRef?.loadUrl(initialUrl)
@@ -119,7 +130,10 @@ fun PwaWebAppView(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
-                    setBackgroundColor(android.graphics.Color.parseColor("#121214"))
+                    setBackgroundColor(
+                        if (forceDark) android.graphics.Color.parseColor("#121214")
+                        else android.graphics.Color.WHITE
+                    )
 
                     settings.apply {
                         javaScriptEnabled = true
@@ -137,6 +151,27 @@ fun PwaWebAppView(
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
                     cm.setAcceptThirdPartyCookies(this, true)
+
+                    // Force native YouTube Dark Mode right from first load!
+                    if (forceDark && initialUrl.contains("youtube.com", ignoreCase = true)) {
+                        runCatching {
+                            val existing = cm.getCookie("https://m.youtube.com").orEmpty()
+                            if (!existing.contains("f6=400")) {
+                                cm.setCookie("https://m.youtube.com", "PREF=f6=400; domain=.youtube.com; path=/")
+                                cm.setCookie("https://www.youtube.com", "PREF=f6=400; domain=.youtube.com; path=/")
+                                cm.flush()
+                            }
+                        }
+                    }
+
+                    setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                        val dy = scrollY - oldScrollY
+                        if (dy > 20 && scrollY > 70) {
+                            onScrollHideTopBar(true)
+                        } else if (dy < -20 || scrollY < 24) {
+                            onScrollHideTopBar(false)
+                        }
+                    }
 
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -172,7 +207,6 @@ fun PwaWebAppView(
                             request: WebResourceRequest?
                         ): Boolean {
                             val target = request?.url?.toString() ?: return false
-                            // Block intent:// / external app hijack links so everything stays inside the PWA!
                             return !(target.startsWith("http://") || target.startsWith("https://"))
                         }
 
@@ -188,7 +222,7 @@ fun PwaWebAppView(
                         override fun onPageCommitVisible(view: WebView?, url: String?) {
                             super.onPageCommitVisible(view, url)
                             view?.evaluateJavascript(
-                                AdBlockFilter.buildPwaInjectionScript(adBlockEnabled),
+                                AdBlockFilter.buildPwaInjectionScript(adBlockEnabled, forceDark),
                                 null
                             )
                         }
@@ -201,7 +235,7 @@ fun PwaWebAppView(
                             }
                             canGoBack = view?.canGoBack() == true
                             view?.evaluateJavascript(
-                                AdBlockFilter.buildPwaInjectionScript(adBlockEnabled),
+                                AdBlockFilter.buildPwaInjectionScript(adBlockEnabled, forceDark),
                                 null
                             )
                             runCatching { CookieManager.getInstance().flush() }
@@ -218,6 +252,10 @@ fun PwaWebAppView(
                                 onUrlChanged(url)
                             }
                             canGoBack = view?.canGoBack() == true
+                            view?.evaluateJavascript(
+                                AdBlockFilter.buildPwaInjectionScript(adBlockEnabled, forceDark),
+                                null
+                            )
                         }
                     }
 
@@ -228,7 +266,7 @@ fun PwaWebAppView(
             }
         )
 
-        // Subtle slim progress line at the very top (no browser toolbar!)
+        // Slim top progress indicator
         if (isLoading) {
             LinearProgressIndicator(
                 progress = { progress / 100f },
@@ -241,7 +279,7 @@ fun PwaWebAppView(
             )
         }
 
-        // Minimalist floating PWA exit chip ONLY when launched as a separate PWA from "More"
+        // Minimalist floating PWA exit chip ONLY when opened from "More"
         if (onCloseApp != null && !appTitle.isNullOrBlank()) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -288,31 +326,58 @@ fun PwaWebAppView(
             }
         }
 
-        // Signature Snaptube Golden Floating Download Button
+        // Sleek Compact Circular Golden Floating Download Icon (⬇ only — never covers video titles!)
         if (fullscreenView == null) {
-            ExtendedFloatingActionButton(
-                onClick = { onDownloadClick(currentUrl) },
+            FloatingActionButton(
+                onClick = {
+                    val wv = webViewRef
+                    if (wv != null) {
+                        wv.evaluateJavascript(
+                            "(function(){return JSON.stringify({url:window.location.href,title:document.title});})();"
+                        ) { raw ->
+                            val parsed = runCatching {
+                                if (raw.isNullOrBlank() || raw == "null") null
+                                else {
+                                    // Unquote JS string literal
+                                    val unescaped = JSONObject("{\"v\":$raw}").getString("v")
+                                    JSONObject(unescaped)
+                                }
+                            }.getOrNull()
+
+                            val liveUrl = parsed?.optString("url")
+                                ?.takeIf { it.startsWith("http", ignoreCase = true) }
+                                ?: wv.url
+                                ?: currentUrl
+                            val liveTitle = parsed?.optString("title")
+                                ?.takeIf { it.isNotBlank() }
+                                ?: wv.title
+
+                            currentUrl = liveUrl
+                            onUrlChanged(liveUrl)
+                            onDownloadClick(liveUrl, liveTitle)
+                        }
+                    } else {
+                        onDownloadClick(currentUrl, null)
+                    }
+                },
+                shape = CircleShape,
                 containerColor = VeloGold,
                 contentColor = VeloGoldOn,
-                shape = CircleShape,
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(18.dp)
+                    .padding(16.dp)
+                    .size(52.dp)
             ) {
                 Icon(
                     imageVector = AppIcons.Download,
-                    contentDescription = "تحميل",
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "تحميل",
-                    fontWeight = FontWeight.ExtraBold
+                    contentDescription = "تحميل الفيديو الحالي",
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }
 
-        // Fullscreen native video container
+        // Native fullscreen video overlay
         fullscreenView?.let { fsView ->
             AndroidView(
                 modifier = Modifier

@@ -6,7 +6,7 @@ import java.io.ByteArrayInputStream
 
 /**
  * Built-in AdBlocker + PWA Standalone Shell CSS/JS injector.
- * Makes embedded YouTube and other sites feel like clean installed native PWAs.
+ * Removes "Open App" pills/banners, hides ads, and enforces dark mode on YouTube mobile.
  */
 object AdBlockFilter {
 
@@ -68,9 +68,12 @@ object AdBlockFilter {
     }
 
     /**
-     * Injects clean PWA styling to hide "Open in App" nag banners and ad containers.
+     * Injects clean PWA styling & DOM MutationObserver to:
+     * 1. Permanently remove "Open App" / "فتح التطبيق" header buttons & app-promo banners
+     * 2. Hide and auto-skip ads
+     * 3. Enforce dark surface polish on YouTube mobile when app is in dark mode
      */
-    fun buildPwaInjectionScript(adBlockEnabled: Boolean): String {
+    fun buildPwaInjectionScript(adBlockEnabled: Boolean, forceDark: Boolean): String {
         val adCss = if (adBlockEnabled) {
             """
             ytm-promoted-sparkles-web-renderer,
@@ -87,10 +90,22 @@ object AdBlockFilter {
             """
         } else ""
 
+        val darkCss = if (forceDark) {
+            """
+            html[dark], html[dark] body, ytm-app[dark] {
+                background-color: #121214 !important;
+            }
+            """
+        } else ""
+
         val pwaCss = """
-            /* Hide "Open in App" banners to keep native standalone PWA feel */
             ytm-app-promo-banner-renderer,
             ytm-mealbar-promo-renderer,
+            ytm-open-app-button-renderer,
+            ytm-mobile-topbar-renderer a[href*="open_app"],
+            ytm-mobile-topbar-renderer a[href*="intent:"],
+            ytm-mobile-topbar-renderer button[aria-label*="Open App" i],
+            ytm-mobile-topbar-renderer button[aria-label*="فتح التطبيق"],
             .smartbanner,
             [data-e2e="open-app-banner"],
             [class*="OpenInApp"],
@@ -98,11 +113,15 @@ object AdBlockFilter {
                 display: none !important;
             }
             $adCss
+            $darkCss
         """.trimIndent().replace("\n", " ")
 
         return """
             (function() {
                 try {
+                    ${if (forceDark) """
+                    document.documentElement.setAttribute('dark', '');
+                    """ else ""}
                     var id = 'velodl-pwa-style';
                     var st = document.getElementById(id);
                     if (!st) {
@@ -111,8 +130,33 @@ object AdBlockFilter {
                         document.head.appendChild(st);
                     }
                     st.textContent = `$pwaCss`;
+
+                    function hideOpenAppButtons() {
+                        var rx = /^(open app|get app|use app|open in app|use the app|فتح التطبيق|تثبيت التطبيق|افتح التطبيق)$/i;
+                        var nodes = document.querySelectorAll('ytm-mobile-topbar-renderer button, ytm-mobile-topbar-renderer a, header button, header a, ytm-button-renderer, button-view-model');
+                        for (var i = 0; i < nodes.length; i++) {
+                            var el = nodes[i];
+                            var txt = (el.innerText || el.textContent || '').trim();
+                            var aria = (el.getAttribute('aria-label') || '').trim();
+                            var href = (el.getAttribute('href') || '').toLowerCase();
+                            if (rx.test(txt) || rx.test(aria) || href.indexOf('open_app') !== -1 || href.indexOf('app_promo') !== -1) {
+                                var wrapper = el.closest('ytm-button-renderer, button-view-model, ytm-open-app-button-renderer') || el;
+                                wrapper.style.setProperty('display', 'none', 'important');
+                            }
+                        }
+                    }
+
+                    hideOpenAppButtons();
+                    if (!window.__veloOpenAppObserver) {
+                        window.__veloOpenAppObserver = new MutationObserver(function() {
+                            hideOpenAppButtons();
+                        });
+                        if (document.body) {
+                            window.__veloOpenAppObserver.observe(document.body, { childList: true, subtree: true });
+                        }
+                    }
+
                     ${if (adBlockEnabled) """
-                    // Auto-skip video ads if present on YouTube mobile
                     if (!window.__veloAdHook) {
                         window.__veloAdHook = setInterval(function() {
                             var skip = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern');
