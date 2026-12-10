@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import com.velodl.app.VideoPlayerActivity
 import com.velodl.app.data.DownloadStatus
 import com.velodl.app.data.DownloadTask
 import com.velodl.app.data.MediaType
@@ -199,7 +200,7 @@ fun DownloadsScreen(
                             if (task.mediaType == MediaType.AUDIO) {
                                 viewModel.playInMiniPlayer(task.outputUri, task.outputPath, task.title)
                             } else {
-                                openMediaFile(context, task)
+                                VideoPlayerActivity.launch(context, task.outputUri, task.outputPath, task.title)
                             }
                         },
                         onShare = { shareMediaFile(context, task) },

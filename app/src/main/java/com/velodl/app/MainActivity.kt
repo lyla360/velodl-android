@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.velodl.app.data.DownloadStatus
+import com.velodl.app.service.FloatingOverlayService
 import com.velodl.app.ui.components.AppIcons
 import com.velodl.app.ui.components.MiniAudioPlayerBar
 import com.velodl.app.ui.components.PlaylistPickerSheet
@@ -132,6 +133,28 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (FloatingOverlayService.isRunning) {
+            runCatching {
+                startService(Intent(this, FloatingOverlayService::class.java).apply {
+                    action = FloatingOverlayService.ACTION_HIDE_TEMP
+                })
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (FloatingOverlayService.isRunning) {
+            runCatching {
+                startService(Intent(this, FloatingOverlayService::class.java).apply {
+                    action = FloatingOverlayService.ACTION_SHOW_TEMP
+                })
             }
         }
     }

@@ -333,7 +333,31 @@ fun PwaWebAppView(
                     val wv = webViewRef
                     if (wv != null) {
                         wv.evaluateJavascript(
-                            "(function(){return JSON.stringify({url:window.location.href,title:document.title});})();"
+                            """
+                            (function(){
+                                var u = window.location.href;
+                                var t = document.title;
+                                try {
+                                    if (u.indexOf('tiktok.com') !== -1 && u.indexOf('/video/') === -1 && u.indexOf('/photo/') === -1) {
+                                        var vids = document.querySelectorAll('video');
+                                        var bestVid = null;
+                                        var bestDist = 999999;
+                                        var midY = window.innerHeight / 2;
+                                        for (var i = 0; i < vids.length; i++) {
+                                            var r = vids[i].getBoundingClientRect();
+                                            if (r.height > 80) {
+                                                var d = Math.abs((r.top + r.bottom)/2 - midY);
+                                                if (d < bestDist) { bestDist = d; bestVid = vids[i]; }
+                                            }
+                                        }
+                                        var container = bestVid ? bestVid.closest('article, [data-e2e="recommend-list-item-container"], [class*="ItemContainer"], div[id*="grid-item"]') : null;
+                                        var link = container ? container.querySelector('a[href*="/video/"], a[href*="/photo/"]') : document.querySelector('a[href*="/video/"], a[href*="/photo/"]');
+                                        if (link && link.href) u = link.href;
+                                    }
+                                } catch(e) {}
+                                return JSON.stringify({url: u, title: t});
+                            })();
+                            """.trimIndent()
                         ) { raw ->
                             val parsed = runCatching {
                                 if (raw.isNullOrBlank() || raw == "null") null

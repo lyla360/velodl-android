@@ -192,12 +192,11 @@ class DownloadManager(
                 youtubeClient = settings.youtubeClient
             )
 
-            val result = engine.executeDownload(
-                processId = taskId,
-                config = mergedConfig,
-                cookiesContent = settings.cookiesContent,
-                autoSyncBrowserCookies = settings.autoSyncBrowserCookies
-            ) { progress, eta, line ->
+            val useDedicatedTikTok = TikTokNoWatermarkEngine.isTikTokUrl(mergedConfig.url) &&
+                mergedConfig.trimStartSec == null &&
+                mergedConfig.customArgs.isBlank()
+
+            val onProgressCallback: (Float, Long, String) -> Unit = { progress, eta, line ->
                 val isMerging = line.contains("[Merger]", ignoreCase = true) ||
                     line.contains("[ExtractAudio]", ignoreCase = true) ||
                     line.contains("[EmbedThumbnail]", ignoreCase = true) ||
@@ -223,6 +222,35 @@ class DownloadManager(
                         )
                     }
                 }
+            }
+
+            val result = if (useDedicatedTikTok) {
+                val ttResult = TikTokNoWatermarkEngine.downloadNoWatermark(
+                    context = context,
+                    taskId = taskId,
+                    config = mergedConfig,
+                    onProgress = onProgressCallback
+                )
+                if (ttResult.isSuccess) {
+                    ttResult
+                } else {
+                    // Fallback automatically to yt-dlp if TikWM fails
+                    engine.executeDownload(
+                        processId = taskId,
+                        config = mergedConfig,
+                        cookiesContent = settings.cookiesContent,
+                        autoSyncBrowserCookies = settings.autoSyncBrowserCookies,
+                        onProgress = onProgressCallback
+                    )
+                }
+            } else {
+                engine.executeDownload(
+                    processId = taskId,
+                    config = mergedConfig,
+                    cookiesContent = settings.cookiesContent,
+                    autoSyncBrowserCookies = settings.autoSyncBrowserCookies,
+                    onProgress = onProgressCallback
+                )
             }
 
             result.fold(

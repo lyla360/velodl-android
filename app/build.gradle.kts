@@ -13,8 +13,8 @@ android {
         applicationId = "com.velodl.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "3.0.1"
+        versionCode = 6
+        versionName = "3.1.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -98,6 +98,12 @@ dependencies {
     val youtubedlAndroid = "0.18.1"
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlAndroid")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid")
+
+    // Built-in Pro Video Player (Media3 ExoPlayer with PiP & MKV/MP4/WEBM/Subtitles)
+    val media3Version = "1.5.1"
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-common:$media3Version")
+    implementation("androidx.media3:media3-ui:$media3Version")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

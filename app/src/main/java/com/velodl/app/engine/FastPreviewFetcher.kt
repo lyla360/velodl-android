@@ -45,6 +45,9 @@ object FastPreviewFetcher {
         runCatching {
             val clean = url.trim()
             val host = Uri.parse(clean).host?.lowercase().orEmpty()
+            if (host.contains("tiktok.com")) {
+                TikTokNoWatermarkEngine.fetchPreview(clean)?.let { return@runCatching it }
+            }
             val encoded = URLEncoder.encode(clean, "UTF-8")
 
             val endpoint = when {

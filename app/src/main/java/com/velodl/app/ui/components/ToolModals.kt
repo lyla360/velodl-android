@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import com.velodl.app.VideoPlayerActivity
 import com.velodl.app.data.StatusMediaItem
 import com.velodl.app.data.VaultFileItem
 import com.velodl.app.engine.AudioPlayerState
@@ -449,7 +450,7 @@ fun PrivateVaultSheet(
                                     if (item.isAudio) {
                                         viewModel.playInMiniPlayer(null, item.path, item.name)
                                     } else {
-                                        openVaultVideo(context, item)
+                                        VideoPlayerActivity.launch(context, null, item.path, item.name)
                                     }
                                 }) {
                                     Icon(Icons.Rounded.PlayArrow, contentDescription = "تشغيل", tint = VeloGold)
