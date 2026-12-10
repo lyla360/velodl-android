@@ -6,6 +6,7 @@ import android.os.Build
 import android.util.Log
 import com.velodl.app.data.HistoryRepository
 import com.velodl.app.data.SettingsRepository
+import com.velodl.app.engine.AudioPlayerController
 import com.velodl.app.engine.DownloadManager
 import com.velodl.app.engine.YtDlpEngine
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -38,6 +39,9 @@ class VeloDLApp : Application() {
     lateinit var downloadManager: DownloadManager
         private set
 
+    lateinit var audioPlayer: AudioPlayerController
+        private set
+
     override fun onCreate() {
         super.onCreate()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && getProcessName().endsWith(":crash")) {
@@ -54,6 +58,7 @@ class VeloDLApp : Application() {
             historyRepository = historyRepository,
             settingsRepository = settingsRepository
         )
+        audioPlayer = AudioPlayerController(this)
 
         appScope.launch {
             ytDlpEngine.init()

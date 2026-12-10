@@ -10,10 +10,14 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "velodl_settings")
 
 class SettingsRepository(private val context: Context) {
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
@@ -25,16 +29,27 @@ class SettingsRepository(private val context: Context) {
         val EMBED_THUMBNAIL = booleanPreferencesKey("embed_thumbnail")
         val SPONSOR_BLOCK = booleanPreferencesKey("sponsor_block")
         val AUTO_UPDATE_YTDLP = booleanPreferencesKey("auto_update_ytdlp")
+        val ADBLOCK = booleanPreferencesKey("adblock")
+        val AUTO_SYNC_COOKIES = booleanPreferencesKey("auto_sync_cookies")
+        val WIFI_ONLY = booleanPreferencesKey("wifi_only")
+        val FLOATING_OVERLAY = booleanPreferencesKey("floating_overlay")
         val CONCURRENT_FRAGMENTS = intPreferencesKey("concurrent_fragments")
         val YOUTUBE_CLIENT = stringPreferencesKey("youtube_client")
         val COOKIES = stringPreferencesKey("cookies")
+        val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
+        val WHATSAPP_TREE_URI = stringPreferencesKey("whatsapp_tree_uri")
+        val CUSTOM_PWA_APPS = stringPreferencesKey("custom_pwa_apps")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+        val customApps = prefs[Keys.CUSTOM_PWA_APPS]?.let { raw ->
+            runCatching { json.decodeFromString<List<PwaApp>>(raw) }.getOrNull()
+        } ?: emptyList()
+
         AppSettings(
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
-                ?: ThemeMode.SYSTEM,
-            dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
+                ?: ThemeMode.DARK,
+            dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
             defaultVideoContainer = prefs[Keys.VIDEO_CONTAINER]?.let {
                 runCatching { VideoContainer.valueOf(it) }.getOrNull()
             } ?: VideoContainer.MP4,
@@ -48,11 +63,18 @@ class SettingsRepository(private val context: Context) {
             embedThumbnail = prefs[Keys.EMBED_THUMBNAIL] ?: true,
             useSponsorBlock = prefs[Keys.SPONSOR_BLOCK] ?: false,
             autoUpdateYtDlp = prefs[Keys.AUTO_UPDATE_YTDLP] ?: true,
+            adBlockEnabled = prefs[Keys.ADBLOCK] ?: true,
+            autoSyncBrowserCookies = prefs[Keys.AUTO_SYNC_COOKIES] ?: true,
+            wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
+            floatingOverlayEnabled = prefs[Keys.FLOATING_OVERLAY] ?: false,
             concurrentFragments = (prefs[Keys.CONCURRENT_FRAGMENTS] ?: 4).coerceIn(1, 8),
             youtubeClient = prefs[Keys.YOUTUBE_CLIENT]?.let {
                 runCatching { YouTubeClientMode.valueOf(it) }.getOrNull()
             } ?: YouTubeClientMode.AUTO,
-            cookiesContent = prefs[Keys.COOKIES] ?: ""
+            cookiesContent = prefs[Keys.COOKIES] ?: "",
+            vaultPinHash = prefs[Keys.VAULT_PIN_HASH] ?: "",
+            whatsappTreeUri = prefs[Keys.WHATSAPP_TREE_URI] ?: "",
+            customPwaApps = customApps
         )
     }
 
@@ -92,6 +114,22 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.AUTO_UPDATE_YTDLP] = enabled }
     }
 
+    suspend fun updateAdBlock(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ADBLOCK] = enabled }
+    }
+
+    suspend fun updateAutoSyncBrowserCookies(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_SYNC_COOKIES] = enabled }
+    }
+
+    suspend fun updateWifiOnly(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.WIFI_ONLY] = enabled }
+    }
+
+    suspend fun updateFloatingOverlay(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.FLOATING_OVERLAY] = enabled }
+    }
+
     suspend fun updateConcurrentFragments(count: Int) {
         context.dataStore.edit { it[Keys.CONCURRENT_FRAGMENTS] = count.coerceIn(1, 8) }
     }
@@ -102,5 +140,17 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateCookies(content: String) {
         context.dataStore.edit { it[Keys.COOKIES] = content }
+    }
+
+    suspend fun updateVaultPinHash(hash: String) {
+        context.dataStore.edit { it[Keys.VAULT_PIN_HASH] = hash }
+    }
+
+    suspend fun updateWhatsappTreeUri(uri: String) {
+        context.dataStore.edit { it[Keys.WHATSAPP_TREE_URI] = uri }
+    }
+
+    suspend fun saveCustomPwaApps(apps: List<PwaApp>) {
+        context.dataStore.edit { it[Keys.CUSTOM_PWA_APPS] = json.encodeToString(apps) }
     }
 }

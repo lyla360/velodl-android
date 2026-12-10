@@ -44,9 +44,9 @@ enum class YouTubeClientMode(val label: String, val argValue: String?) {
 
 @Serializable
 enum class ThemeMode(val label: String) {
-    SYSTEM("النظام"),
-    LIGHT("فاتح"),
-    DARK("داكن")
+    DARK("زجاجي داكن"),
+    LIGHT("زجاجي فاتح"),
+    SYSTEM("تلقائي (النظام)")
 }
 
 @Serializable
@@ -60,22 +60,55 @@ enum class DownloadStatus {
     CANCELED
 }
 
-data class QuickSite(
+@Serializable
+data class PwaApp(
+    val id: String,
     val name: String,
     val badge: String,
     val url: String,
-    val accentHex: Long
+    val accentHex: Long,
+    val isCustom: Boolean = false
 )
 
-val DEFAULT_QUICK_SITES = listOf(
-    QuickSite("YouTube", "YT", "https://m.youtube.com", 0xFFE52D27),
-    QuickSite("TikTok", "TT", "https://www.tiktok.com", 0xFF111111),
-    QuickSite("Instagram", "IG", "https://www.instagram.com", 0xFFE1306C),
-    QuickSite("Facebook", "FB", "https://m.facebook.com", 0xFF1877F2),
-    QuickSite("X / Twitter", "X", "https://x.com", 0xFF1E293B),
-    QuickSite("SoundCloud", "SC", "https://m.soundcloud.com", 0xFFFF5500),
-    QuickSite("Reddit", "RD", "https://www.reddit.com", 0xFFFF4500),
-    QuickSite("Vimeo", "VM", "https://vimeo.com", 0xFF1AB7EA)
+val DEFAULT_PWA_APPS = listOf(
+    PwaApp("yt", "YouTube", "YT", "https://m.youtube.com", 0xFFE52D27),
+    PwaApp("tt", "TikTok", "TT", "https://www.tiktok.com", 0xFF18181B),
+    PwaApp("ig", "Instagram", "IG", "https://www.instagram.com", 0xFFE1306C),
+    PwaApp("fb", "Facebook", "FB", "https://m.facebook.com", 0xFF1877F2),
+    PwaApp("x", "X / Twitter", "X", "https://x.com", 0xFF1E293B),
+    PwaApp("sc", "SoundCloud", "SC", "https://m.soundcloud.com", 0xFFFF5500),
+    PwaApp("rd", "Reddit", "RD", "https://www.reddit.com", 0xFFFF4500),
+    PwaApp("vm", "Vimeo", "VM", "https://vimeo.com", 0xFF1AB7EA)
+)
+
+val MUSIC_PWA_APPS = listOf(
+    PwaApp("ytm", "YT Music", "YM", "https://music.youtube.com", 0xFFE52D27),
+    PwaApp("sc", "SoundCloud", "SC", "https://m.soundcloud.com", 0xFFFF5500),
+    PwaApp("am", "Audiomack", "AM", "https://audiomack.com", 0xFFFFA200),
+    PwaApp("bc", "Bandcamp", "BC", "https://bandcamp.com", 0xFF0EA5E9)
+)
+
+data class PlaylistEntry(
+    val id: String,
+    val title: String,
+    val url: String,
+    val durationSeconds: Long = 0L,
+    val selected: Boolean = true
+)
+
+data class VaultFileItem(
+    val name: String,
+    val path: String,
+    val sizeBytes: Long,
+    val isAudio: Boolean,
+    val modifiedAt: Long
+)
+
+data class StatusMediaItem(
+    val name: String,
+    val uriString: String,
+    val isVideo: Boolean,
+    val sizeBytes: Long
 )
 
 @Serializable
@@ -129,6 +162,8 @@ data class DownloadConfig(
     val audioBitrateKbps: Int? = null,
     val qualityPreset: QualityPreset = QualityPreset.FHD_1080,
     val customFormatId: String? = null,
+    val trimStartSec: Long? = null,
+    val trimEndSec: Long? = null,
     val embedMetadata: Boolean = true,
     val embedThumbnail: Boolean = true,
     val downloadSubtitles: Boolean = false,
@@ -163,8 +198,8 @@ data class DownloadTask(
 )
 
 data class AppSettings(
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val dynamicColor: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val dynamicColor: Boolean = false,
     val defaultVideoContainer: VideoContainer = VideoContainer.MP4,
     val defaultAudioContainer: AudioContainer = AudioContainer.MP3,
     val defaultQuality: QualityPreset = QualityPreset.HD_720,
@@ -172,7 +207,14 @@ data class AppSettings(
     val embedThumbnail: Boolean = true,
     val useSponsorBlock: Boolean = false,
     val autoUpdateYtDlp: Boolean = true,
+    val adBlockEnabled: Boolean = true,
+    val autoSyncBrowserCookies: Boolean = true,
+    val wifiOnly: Boolean = false,
+    val floatingOverlayEnabled: Boolean = false,
     val concurrentFragments: Int = 4,
     val youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO,
-    val cookiesContent: String = ""
+    val cookiesContent: String = "",
+    val vaultPinHash: String = "",
+    val whatsappTreeUri: String = "",
+    val customPwaApps: List<PwaApp> = emptyList()
 )

@@ -2,6 +2,8 @@ package com.velodl.app.engine
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import com.velodl.app.data.DownloadConfig
@@ -39,12 +41,16 @@ class DownloadManager(
         config: DownloadConfig,
         preview: MediaPreview? = null
     ): DownloadTask {
+        val trimTag = if (config.trimStartSec != null && config.trimEndSec != null && config.trimEndSec > config.trimStartSec) {
+            " • ✂️"
+        } else ""
+
         val formatLabel = if (config.mediaType == MediaType.AUDIO) {
             val kbps = config.audioBitrateKbps?.let { " ${it}K" } ?: ""
-            "صوت • ${config.audioContainer.label}$kbps"
+            "صوت • ${config.audioContainer.label}$kbps$trimTag"
         } else {
             val quality = config.customFormatId?.let { "ID:$it" } ?: config.qualityPreset.shortLabel
-            "فيديو • $quality • ${config.videoContainer.label}"
+            "فيديو • $quality • ${config.videoContainer.label}$trimTag"
         }
 
         val task = DownloadTask(
@@ -66,6 +72,24 @@ class DownloadManager(
         }
         activeJobs[task.id] = job
         return task
+    }
+
+    fun addConvertedAudioRecord(exported: ExportedMedia, formatLabel: String) {
+        val task = DownloadTask(
+            url = "local://converted",
+            title = exported.fileName.substringBeforeLast('.'),
+            formatLabel = formatLabel,
+            mediaType = MediaType.AUDIO,
+            status = DownloadStatus.COMPLETED,
+            progress = 1f,
+            statusLine = "محفوظ في ${exported.displayPath}",
+            outputPath = exported.displayPath,
+            outputUri = exported.uriString,
+            mimeType = exported.mimeType,
+            fileSizeBytes = exported.sizeBytes,
+            config = DownloadConfig(url = "local://converted", mediaType = MediaType.AUDIO)
+        )
+        scope.launch { historyRepository.upsert(task) }
     }
 
     fun retryDownload(task: DownloadTask) {
@@ -99,6 +123,11 @@ class DownloadManager(
         }
     }
 
+    fun cancelAllActive() {
+        val ids = activeJobs.keys.toList()
+        ids.forEach { cancelDownload(it) }
+    }
+
     fun deleteTask(taskId: String, deleteFile: Boolean = false) {
         val task = tasks.value.firstOrNull { it.id == taskId }
         if (activeJobs.containsKey(taskId)) {
@@ -124,14 +153,37 @@ class DownloadManager(
         }
     }
 
+    private fun isOnWifi(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        }.getOrDefault(true)
+    }
+
     private suspend fun runDownload(initialTask: DownloadTask) {
         val taskId = initialTask.id
         try {
             val settings = settingsRepository.settingsFlow.first()
+
+            if (settings.wifiOnly && !isOnWifi()) {
+                historyRepository.updateTask(taskId) {
+                    it.copy(
+                        status = DownloadStatus.FAILED,
+                        statusLine = "موقوف — بانتظار Wi-Fi",
+                        errorMessage = "وضع التحميل عبر Wi-Fi فقط مفعّل. اتصل بشبكة Wi-Fi أو أوقف الخيار من الإعدادات.",
+                        fullErrorLog = "Wi-Fi Only mode prevented download on metered mobile network."
+                    )
+                }
+                return
+            }
+
             historyRepository.updateTask(taskId) {
                 it.copy(
                     status = DownloadStatus.DOWNLOADING,
-                    statusLine = "جاري بدء التحميل..."
+                    statusLine = "جاري بدء التحميل في الخلفية..."
                 )
             }
 
@@ -143,7 +195,8 @@ class DownloadManager(
             val result = engine.executeDownload(
                 processId = taskId,
                 config = mergedConfig,
-                cookiesContent = settings.cookiesContent
+                cookiesContent = settings.cookiesContent,
+                autoSyncBrowserCookies = settings.autoSyncBrowserCookies
             ) { progress, eta, line ->
                 val isMerging = line.contains("[Merger]", ignoreCase = true) ||
                     line.contains("[ExtractAudio]", ignoreCase = true) ||

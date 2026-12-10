@@ -1,6 +1,9 @@
 package com.velodl.app.ui.screens
 
 import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,12 +20,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -35,6 +39,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,8 +50,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.velodl.app.BuildConfig
 import com.velodl.app.data.AppSettings
 import com.velodl.app.data.AudioContainer
 import com.velodl.app.data.QualityPreset
@@ -53,9 +61,10 @@ import com.velodl.app.data.ThemeMode
 import com.velodl.app.data.VideoContainer
 import com.velodl.app.data.YouTubeClientMode
 import com.velodl.app.ui.components.AppIcons
-import com.velodl.app.ui.components.SectionTitle
 import com.velodl.app.ui.components.SwitchSettingRow
 import com.velodl.app.ui.state.MainViewModel
+import com.velodl.app.ui.theme.VeloGold
+import com.velodl.app.ui.theme.VeloGoldOn
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -64,61 +73,213 @@ fun SettingsScreen(
     ytDlpVersion: String,
     isUpdatingEngine: Boolean,
     viewModel: MainViewModel,
+    onToggleOverlay: (Boolean) -> Unit,
+    onOpenWhatsAppSaver: () -> Unit,
+    onOpenVault: () -> Unit,
+    onPickVideoForMp3: () -> Unit,
+    onOpenPlaylistPicker: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showCookiesDialog by remember { mutableStateOf(false) }
+    var expandDownloadPrefs by remember { mutableStateOf(false) }
+    var expandThemePrefs by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // 1. Engine Updates & YouTube Compatibility
-        Card(
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            ),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                SectionTitle("محرك yt-dlp والتحديث التلقائي")
+        Text(
+            text = "الإعدادات",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+        // 1. General (Matches Snaptube Screenshot 2)
+        SettingsGroupSection(title = "عام (General)") {
+            SettingsToggleRow(
+                icon = AppIcons.Overlay,
+                title = "العرض فوق التطبيقات (Display over app)",
+                subtitle = "إظهار فقاعة ذهبية عائمة للتحميل السريع فوق YouTube وTikTok",
+                checked = settings.floatingOverlayEnabled,
+                onCheckedChange = onToggleOverlay
+            )
+            SettingsDivider()
+            SettingsToggleRow(
+                icon = AppIcons.Download,
+                title = "التحميل عبر Wi-Fi فقط",
+                subtitle = "إيقاف التحميل على بيانات الهاتف لحماية الباقة",
+                checked = settings.wifiOnly,
+                onCheckedChange = viewModel::updateWifiOnly
+            )
+            SettingsDivider()
+            SettingsActionRow(
+                icon = AppIcons.Tune,
+                title = "إعدادات التحميل والجودة الافتراضية",
+                subtitle = "${settings.defaultQuality.shortLabel} • ${settings.defaultVideoContainer.label} • تسريع ${settings.concurrentFragments}x",
+                trailingIcon = if (expandDownloadPrefs) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                onClick = { expandDownloadPrefs = !expandDownloadPrefs }
+            )
+            AnimatedVisibility(visible = expandDownloadPrefs) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column {
-                        Text(
-                            text = "إصدار yt-dlp الحالي",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = ytDlpVersion,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                    Text("صيغة الفيديو الافتراضية", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VideoContainer.entries.forEach { c ->
+                            FilterChip(
+                                selected = settings.defaultVideoContainer == c,
+                                onClick = { viewModel.updateDefaultVideoContainer(c) },
+                                label = { Text(c.label) }
+                            )
+                        }
                     }
-                    if (isUpdatingEngine) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    Text("صيغة الصوت الافتراضية", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AudioContainer.entries.forEach { c ->
+                            FilterChip(
+                                selected = settings.defaultAudioContainer == c,
+                                onClick = { viewModel.updateDefaultAudioContainer(c) },
+                                label = { Text(c.label) }
+                            )
+                        }
+                    }
+                    Text("الدقة الافتراضية", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        QualityPreset.entries.forEach { q ->
+                            FilterChip(
+                                selected = settings.defaultQuality == q,
+                                onClick = { viewModel.updateDefaultQuality(q) },
+                                label = { Text(q.shortLabel) }
+                            )
+                        }
+                    }
+                    Text("تسريع التحميل (الأجزاء المتوازية)", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1, 2, 4, 8).forEach { count ->
+                            FilterChip(
+                                selected = settings.concurrentFragments == count,
+                                onClick = { viewModel.updateConcurrentFragments(count) },
+                                label = { Text("${count}x") }
+                            )
+                        }
+                    }
+                    SwitchSettingRow(
+                        title = "تضمين البيانات الوصفية (Metadata)",
+                        checked = settings.embedMetadata,
+                        onCheckedChange = viewModel::updateDefaultEmbedMetadata
+                    )
+                    SwitchSettingRow(
+                        title = "تضمين الصورة المصغرة (JPG)",
+                        checked = settings.embedThumbnail,
+                        onCheckedChange = viewModel::updateDefaultEmbedThumbnail
+                    )
+                    SwitchSettingRow(
+                        title = "تخطي الإعلانات بـ SponsorBlock",
+                        checked = settings.useSponsorBlock,
+                        onCheckedChange = viewModel::updateDefaultSponsorBlock
+                    )
+                }
+            }
+            SettingsDivider()
+            SettingsActionRow(
+                icon = Icons.Rounded.Settings,
+                title = "المظهر (Theme)",
+                subtitle = settings.themeMode.label,
+                trailingIcon = if (expandThemePrefs) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                onClick = { expandThemePrefs = !expandThemePrefs }
+            )
+            AnimatedVisibility(visible = expandThemePrefs) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        ThemeMode.entries.forEachIndexed { index, mode ->
+                            SegmentedButton(
+                                selected = settings.themeMode == mode,
+                                onClick = { viewModel.updateThemeMode(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(index, ThemeMode.entries.size)
+                            ) {
+                                Text(mode.label, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        SwitchSettingRow(
+                            title = "ألوان النظام الديناميكية (Material You)",
+                            subtitle = "استبدال اللون الذهبي بألوان خلفية الهاتف",
+                            checked = settings.dynamicColor,
+                            onCheckedChange = viewModel::updateDynamicColor
+                        )
                     }
                 }
+            }
+        }
 
-                SwitchSettingRow(
-                    title = "التحديث التلقائي لـ yt-dlp",
-                    subtitle = "تحديث المحرك تلقائياً لأحدث إصدار عند فتح التطبيق لتفادي أخطاء يوتيوب",
-                    checked = settings.autoUpdateYtDlp,
-                    onCheckedChange = viewModel::updateAutoUpdateYtDlp
-                )
+        // 2. Download Tools (Matches Snaptube Screenshot 2!)
+        SettingsGroupSection(title = "أدوات التحميل (Download tools)") {
+            SettingsActionRow(
+                icon = AppIcons.Download,
+                title = "حافظ حالات واتساب (WhatsApp status saver)",
+                subtitle = "عرض وحفظ صور وفيديوهات حالات واتساب بنقرة واحدة",
+                onClick = onOpenWhatsAppSaver
+            )
+            SettingsDivider()
+            SettingsActionRow(
+                icon = AppIcons.Lock,
+                title = "الخزنة الخاصة (Vault)",
+                subtitle = "ملفات محمية برمز PIN ومخفية تماماً عن المعرض",
+                onClick = onOpenVault
+            )
+            SettingsDivider()
+            SettingsActionRow(
+                icon = AppIcons.Music,
+                title = "محوّل فيديو الهاتف إلى MP3",
+                subtitle = "تحويل أي فيديو من جهازك إلى صوت عبر FFmpeg المدمج",
+                onClick = onPickVideoForMp3
+            )
+            SettingsDivider()
+            SettingsActionRow(
+                icon = AppIcons.Playlist,
+                title = "منتقي قوائم التشغيل (Playlist Picker)",
+                subtitle = "تحديد فيديوهات معينة للتحميل من أي قائمة تشغيل",
+                onClick = onOpenPlaylistPicker
+            )
+        }
 
+        // 3. Engine & Embedded PWA Browser
+        SettingsGroupSection(title = "المحرك والتطبيقات المدمجة (yt-dlp & PWA)") {
+            SettingsToggleRow(
+                icon = AppIcons.Shield,
+                title = "حاجب الإعلانات في التطبيقات المدمجة",
+                subtitle = "إخفاء الإعلانات ولافتات «افتح في التطبيق» داخل YouTube والمواقع",
+                checked = settings.adBlockEnabled,
+                onCheckedChange = viewModel::updateAdBlock
+            )
+            SettingsDivider()
+            SettingsToggleRow(
+                icon = AppIcons.Browser,
+                title = "مزامنة Cookies المتصفح تلقائياً",
+                subtitle = "تمرير جلسة تسجيل الدخول داخل PWA مباشرة إلى yt-dlp",
+                checked = settings.autoSyncBrowserCookies,
+                onCheckedChange = viewModel::updateAutoSyncBrowserCookies
+            )
+            SettingsDivider()
+            SettingsToggleRow(
+                icon = Icons.Rounded.Refresh,
+                title = "التحديث التلقائي لمحرك yt-dlp",
+                subtitle = "الإصدار الحالي: $ytDlpVersion",
+                checked = settings.autoUpdateYtDlp,
+                onCheckedChange = viewModel::updateAutoUpdateYtDlp
+            )
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -127,11 +288,14 @@ fun SettingsScreen(
                         onClick = { viewModel.updateYtDlp(nightly = false) },
                         enabled = !isUpdatingEngine,
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = VeloGold, contentColor = VeloGoldOn)
                     ) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("تحديث مستقر")
+                        if (isUpdatingEngine) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = VeloGoldOn)
+                        } else {
+                            Text("تحديث مستقر", fontWeight = FontWeight.Bold)
+                        }
                     }
                     FilledTonalButton(
                         onClick = { viewModel.updateYtDlp(nightly = true) },
@@ -139,33 +303,17 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text("تحديث Nightly")
+                        Text("Nightly")
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-
                 Text("وضع توافق يوتيوب (Player Client)", style = MaterialTheme.typography.labelMedium)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     YouTubeClientMode.entries.forEach { mode ->
                         FilterChip(
                             selected = settings.youtubeClient == mode,
                             onClick = { viewModel.updateYoutubeClient(mode) },
-                            label = { Text(mode.label) }
-                        )
-                    }
-                }
-
-                Text("تسريع التحميل (عدد الأجزاء المتوازية)", style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(1, 2, 4, 8).forEach { count ->
-                        FilterChip(
-                            selected = settings.concurrentFragments == count,
-                            onClick = { viewModel.updateConcurrentFragments(count) },
-                            label = { Text("${count}x") }
+                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
                         )
                     }
                 }
@@ -175,145 +323,32 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
                     Text(
-                        if (settings.cookiesContent.isBlank()) "إضافة Cookies (للفيديوهات المقيدة)"
-                        else "تعديل الـ Cookies المحفوظة"
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = AppIcons.Folder,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        text = "مجلد الحفظ: ${viewModel.getOutputPathDisplay()} (MediaStore)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        if (settings.cookiesContent.isBlank()) "إضافة ملف Cookies يدوي (اختياري)"
+                        else "تعديل ملف الـ Cookies المحفوظ"
                     )
                 }
             }
         }
 
-        // 2. Appearance
-        Card(
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            ),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SectionTitle("المظهر والتصميم (Material 3)")
-
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    ThemeMode.entries.forEachIndexed { index, mode ->
-                        SegmentedButton(
-                            selected = settings.themeMode == mode,
-                            onClick = { viewModel.updateThemeMode(mode) },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = ThemeMode.entries.size
-                            )
-                        ) {
-                            Text(mode.label)
-                        }
-                    }
-                }
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    SwitchSettingRow(
-                        title = "الألوان الديناميكية (Material You)",
-                        subtitle = "استخراج ألوان التطبيق تلقائياً من خلفية الهاتف",
-                        checked = settings.dynamicColor,
-                        onCheckedChange = viewModel::updateDynamicColor
-                    )
-                }
-            }
+        // 4. Info
+        SettingsGroupSection(title = "معلومات (Info)") {
+            SettingsActionRow(
+                icon = AppIcons.Folder,
+                title = "مسار الحفظ",
+                subtitle = "${viewModel.getOutputPathDisplay()} (MediaStore)",
+                onClick = {}
+            )
+            SettingsDivider()
+            SettingsActionRow(
+                icon = AppIcons.Shield,
+                title = "حول التطبيق (VeloDL)",
+                subtitle = "الإصدار ${BuildConfig.VERSION_NAME} • مفتوح المصدر بدون إعلانات",
+                onClick = {}
+            )
         }
 
-        // 3. Default Download Preferences
-        Card(
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            ),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                SectionTitle("الإعدادات الافتراضية للوسائط و FFmpeg")
-
-                Text("صيغة الفيديو الافتراضية", style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    VideoContainer.entries.forEach { c ->
-                        FilterChip(
-                            selected = settings.defaultVideoContainer == c,
-                            onClick = { viewModel.updateDefaultVideoContainer(c) },
-                            label = { Text(c.label) }
-                        )
-                    }
-                }
-
-                Text("صيغة الصوت الافتراضية", style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AudioContainer.entries.forEach { c ->
-                        FilterChip(
-                            selected = settings.defaultAudioContainer == c,
-                            onClick = { viewModel.updateDefaultAudioContainer(c) },
-                            label = { Text(c.label) }
-                        )
-                    }
-                }
-
-                Text("الدقة الافتراضية", style = MaterialTheme.typography.labelMedium)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    QualityPreset.entries.forEach { q ->
-                        FilterChip(
-                            selected = settings.defaultQuality == q,
-                            onClick = { viewModel.updateDefaultQuality(q) },
-                            label = { Text(q.label) }
-                        )
-                    }
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                SwitchSettingRow(
-                    title = "تضمين البيانات الوصفية افتراضياً",
-                    checked = settings.embedMetadata,
-                    onCheckedChange = viewModel::updateDefaultEmbedMetadata
-                )
-                SwitchSettingRow(
-                    title = "تضمين الصورة المصغرة افتراضياً",
-                    subtitle = "تحويل تلقائي لـ JPG قبل الدمج لتوافق كامل مع MP4 و MP3",
-                    checked = settings.embedThumbnail,
-                    onCheckedChange = viewModel::updateDefaultEmbedThumbnail
-                )
-                SwitchSettingRow(
-                    title = "تفعيل SponsorBlock افتراضياً",
-                    checked = settings.useSponsorBlock,
-                    onCheckedChange = viewModel::updateDefaultSponsorBlock
-                )
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(76.dp))
     }
 
     if (showCookiesDialog) {
@@ -332,18 +367,129 @@ fun SettingsScreen(
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    viewModel.updateCookies(cookiesDraft)
-                    showCookiesDialog = false
-                }) {
-                    Text("حفظ")
+                Button(
+                    onClick = {
+                        viewModel.updateCookies(cookiesDraft)
+                        showCookiesDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VeloGold, contentColor = VeloGoldOn)
+                ) {
+                    Text("حفظ", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCookiesDialog = false }) {
-                    Text("إلغاء")
-                }
+                TextButton(onClick = { showCookiesDialog = false }) { Text("إلغاء") }
             }
         )
     }
+}
+
+@Composable
+private fun SettingsGroupSection(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column { content() }
+        }
+    }
+}
+
+@Composable
+private fun SettingsActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    trailingIcon: ImageVector? = null,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(21.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (trailingIcon != null) {
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(21.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SettingsDivider() {
+    HorizontalDivider(
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+        modifier = Modifier.padding(horizontal = 16.dp)
+    )
 }

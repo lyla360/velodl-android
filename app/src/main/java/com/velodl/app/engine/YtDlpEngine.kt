@@ -6,6 +6,7 @@ import com.velodl.app.data.DownloadConfig
 import com.velodl.app.data.ExtractedFormat
 import com.velodl.app.data.MediaPreview
 import com.velodl.app.data.MediaType
+import com.velodl.app.data.PlaylistEntry
 import com.velodl.app.data.VideoContainer
 import com.velodl.app.data.YouTubeClientMode
 import com.yausername.ffmpeg.FFmpeg
@@ -13,7 +14,9 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 class YtDlpEngine(private val context: Context) {
 
@@ -73,16 +76,18 @@ class YtDlpEngine(private val context: Context) {
     suspend fun fetchPreview(
         url: String,
         cookiesContent: String,
+        autoSyncBrowserCookies: Boolean = true,
         youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO
     ): Result<MediaPreview> = withContext(Dispatchers.IO) {
         runCatching {
             ensureInitialized()
+            val mergedCookies = BrowserCookieBridge.buildMergedCookies(url, cookiesContent, autoSyncBrowserCookies)
             val request = YoutubeDLRequest(url.trim()).apply {
                 addOption("--no-playlist")
                 addOption("--no-warnings")
                 addOption("--socket-timeout", "15")
                 applyYouTubeClient(this, youtubeClient)
-                applyCookies(this, cookiesContent)
+                applyCookies(this, mergedCookies)
             }
             val info = YoutubeDL.getInstance().getInfo(request)
             val formats = info.formats
@@ -135,16 +140,73 @@ class YtDlpEngine(private val context: Context) {
         }
     }
 
+    suspend fun fetchPlaylistEntries(
+        url: String,
+        cookiesContent: String,
+        autoSyncBrowserCookies: Boolean = true,
+        youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO
+    ): Result<List<PlaylistEntry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensureInitialized()
+            val mergedCookies = BrowserCookieBridge.buildMergedCookies(url, cookiesContent, autoSyncBrowserCookies)
+            val request = YoutubeDLRequest(url.trim()).apply {
+                addOption("--flat-playlist")
+                addOption("--dump-single-json")
+                addOption("--no-warnings")
+                addOption("--socket-timeout", "15")
+                applyYouTubeClient(this, youtubeClient)
+                applyCookies(this, mergedCookies)
+            }
+            val response = YoutubeDL.getInstance().execute(request)
+            val root = JSONObject(response.out.trim())
+            val entriesArray = root.optJSONArray("entries")
+            val result = mutableListOf<PlaylistEntry>()
+            if (entriesArray != null) {
+                for (i in 0 until entriesArray.length()) {
+                    val obj = entriesArray.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "item_$i")
+                    val title = obj.optString("title", "فيديو #${i + 1}").ifBlank { "فيديو #${i + 1}" }
+                    val rawUrl = obj.optString("url", "")
+                    val entryUrl = when {
+                        rawUrl.startsWith("http", ignoreCase = true) -> rawUrl
+                        id.isNotBlank() -> "https://www.youtube.com/watch?v=$id"
+                        else -> continue
+                    }
+                    val duration = obj.optDouble("duration", 0.0).toLong().coerceAtLeast(0L)
+                    result.add(
+                        PlaylistEntry(
+                            id = id,
+                            title = title,
+                            url = entryUrl,
+                            durationSeconds = duration,
+                            selected = true
+                        )
+                    )
+                }
+            }
+            if (result.isEmpty()) {
+                throw IllegalStateException("لم يتم العثور على عناصر داخل قائمة التشغيل")
+            }
+            result
+        }
+    }
+
     suspend fun executeDownload(
         processId: String,
         config: DownloadConfig,
         cookiesContent: String,
+        autoSyncBrowserCookies: Boolean = true,
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Result<ExportedMedia> = withContext(Dispatchers.IO) {
         val stagingDir = MediaExporter.createStagingDir(context, processId)
         try {
             ensureInitialized()
-            val request = buildDownloadRequest(config, stagingDir, cookiesContent)
+            val mergedCookies = BrowserCookieBridge.buildMergedCookies(
+                config.url,
+                cookiesContent,
+                autoSyncBrowserCookies
+            )
+            val request = buildDownloadRequest(config, stagingDir, mergedCookies)
             var reportedPath: String? = null
 
             val response = YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
@@ -192,11 +254,11 @@ class YtDlpEngine(private val context: Context) {
         }
         return when {
             candidate.contains("Sign in to confirm", ignoreCase = true) ->
-                "يطلب يوتيوب التحقق (Cookies) — أضف Cookies من الإعدادات أو سجّل الدخول في المتصفح المدمج."
+                "يطلب يوتيوب التحقق — سجّل الدخول في تبويب YouTube المدمج (تُزامَن الكوكيز تلقائياً) أو أضف Cookies من الإعدادات."
             candidate.contains("HTTP Error 403", ignoreCase = true) ->
                 "خطأ 403 من الخادم — حدّث yt-dlp من الإعدادات أو بدّل وضع YouTube Client."
             candidate.contains("Permission denied", ignoreCase = true) ->
-                "تعذر الوصول للتخزين — حاول مرة أخرى بعد التحديث."
+                "تعذر الوصول للتخزين — تأكد من الصلاحيات."
             else -> candidate
         }
     }
@@ -233,6 +295,14 @@ class YtDlpEngine(private val context: Context) {
         }
 
         applyYouTubeClient(request, config.youtubeClient)
+
+        // Video / Audio Trimmer (--download-sections)
+        if (config.trimStartSec != null && config.trimEndSec != null && config.trimEndSec > config.trimStartSec) {
+            val startStr = formatSectionTime(config.trimStartSec)
+            val endStr = formatSectionTime(config.trimEndSec)
+            request.addOption("--download-sections", "*$startStr-$endStr")
+            request.addOption("--force-keyframes-at-cuts")
+        }
 
         if (config.mediaType == MediaType.AUDIO) {
             request.addOption("-x")
@@ -293,6 +363,13 @@ class YtDlpEngine(private val context: Context) {
         }
 
         return request
+    }
+
+    private fun formatSectionTime(seconds: Long): String {
+        val hrs = seconds / 3600
+        val mins = (seconds % 3600) / 60
+        val secs = seconds % 60
+        return String.format(Locale.US, "%02d:%02d:%02d", hrs, mins, secs)
     }
 
     private fun applyYouTubeClient(request: YoutubeDLRequest, mode: YouTubeClientMode) {

@@ -62,6 +62,11 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_CANCEL_ALL) {
+            (application as VeloDLApp).downloadManager.cancelAllActive()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 
@@ -76,7 +81,7 @@ class DownloadService : Service() {
         title: String,
         progress: Int,
         indeterminate: Boolean,
-        contentText: String = "VeloDL يعمل في الخلفية"
+        contentText: String = "VeloDL يحمّل في الخلفية"
     ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -88,6 +93,16 @@ class DownloadService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val cancelIntent = Intent(this, DownloadService::class.java).apply {
+            action = ACTION_CANCEL_ALL
+        }
+        val cancelPending = PendingIntent.getService(
+            this,
+            10,
+            cancelIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(title)
@@ -96,6 +111,7 @@ class DownloadService : Service() {
             .setOnlyAlertOnce(true)
             .setProgress(100, progress, indeterminate)
             .setContentIntent(pendingIntent)
+            .addAction(0, "إلغاء التحميل", cancelPending)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
@@ -104,10 +120,10 @@ class DownloadService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "التحميلات النشطة",
+                "التحميلات بالخلفية",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "إشعارات تقدم تحميل الفيديوهات والصوتيات"
+                description = "إشعارات تقدم تحميل الفيديوهات والصوتيات في الخلفية"
             }
             val manager = getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(channel)
@@ -115,6 +131,7 @@ class DownloadService : Service() {
     }
 
     companion object {
+        const val ACTION_CANCEL_ALL = "com.velodl.app.CANCEL_ALL"
         private const val CHANNEL_ID = "velodl_downloads"
         private const val NOTIFICATION_ID = 1001
     }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -36,7 +37,6 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -71,6 +71,7 @@ import com.velodl.app.ui.components.AppIcons
 import com.velodl.app.ui.components.formatBytes
 import com.velodl.app.ui.components.formatEta
 import com.velodl.app.ui.state.MainViewModel
+import com.velodl.app.ui.theme.VeloGold
 import java.io.File
 
 private enum class FilesFilter(val label: String) {
@@ -112,14 +113,33 @@ fun DownloadsScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Snaptube-style My Files Filter Strip
+        // Minimalist Snaptube Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "التحميلات",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            if (hasFinished) {
+                TextButton(onClick = viewModel::clearFinishedTasks) {
+                    Text("مسح المكتمل", color = VeloGold)
+                }
+            }
+        }
+
+        // Filter Chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             FilesFilter.entries.forEach { filter ->
                 FilterChip(
@@ -127,12 +147,6 @@ fun DownloadsScreen(
                     onClick = { selectedFilter = filter },
                     label = { Text(filter.label) }
                 )
-            }
-            if (hasFinished) {
-                Spacer(Modifier.width(4.dp))
-                TextButton(onClick = viewModel::clearFinishedTasks) {
-                    Text("مسح المكتمل")
-                }
             }
         }
 
@@ -145,22 +159,22 @@ fun DownloadsScreen(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(32.dp)
                 ) {
                     Icon(
-                        imageVector = AppIcons.Folder,
+                        imageVector = AppIcons.VideoLibrary,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                        modifier = Modifier.size(64.dp)
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.size(62.dp)
                     )
                     Text(
-                        text = "لا توجد ملفات في هذا القسم",
+                        text = "لا توجد ملفات محمّلة بعد",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "تصفح المواقع من الرئيسية أو المتصفح واضغط زر التحميل لاختيار الجودة",
+                        text = "ابحث عن أي فيديو أو افتح YouTube المدمج لتحميل الفيديوهات والصوتيات في الخلفية",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -171,8 +185,8 @@ fun DownloadsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 90.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filteredTasks, key = { it.id }) { task ->
                     DownloadTaskCard(
@@ -180,7 +194,14 @@ fun DownloadsScreen(
                         onCancel = { viewModel.cancelDownload(task.id) },
                         onRetry = { viewModel.retryDownload(task) },
                         onDelete = { viewModel.deleteTask(task.id, deleteFile = false) },
-                        onOpen = { openMediaFile(context, task) },
+                        onMoveToVault = { viewModel.moveTaskToVault(task) },
+                        onOpen = {
+                            if (task.mediaType == MediaType.AUDIO) {
+                                viewModel.playInMiniPlayer(task.outputUri, task.outputPath, task.title)
+                            } else {
+                                openMediaFile(context, task)
+                            }
+                        },
                         onShare = { shareMediaFile(context, task) },
                         onInspectError = { inspectedErrorTask = task }
                     )
@@ -232,6 +253,7 @@ private fun DownloadTaskCard(
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit,
+    onMoveToVault: () -> Unit,
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onInspectError: () -> Unit
@@ -241,12 +263,14 @@ private fun DownloadTaskCard(
         task.status == DownloadStatus.DOWNLOADING ||
         task.status == DownloadStatus.MERGING
 
-    ElevatedCard(
-        shape = RoundedCornerShape(20.dp),
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(13.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -256,9 +280,9 @@ private fun DownloadTaskCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = 86.dp, height = 56.dp)
+                        .size(width = 82.dp, height = 54.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                        .background(MaterialTheme.colorScheme.background),
                     contentAlignment = Alignment.Center
                 ) {
                     if (!task.thumbnailUrl.isNullOrBlank()) {
@@ -271,12 +295,12 @@ private fun DownloadTaskCard(
                     } else {
                         Icon(
                             imageVector = when (task.status) {
-                                DownloadStatus.COMPLETED -> Icons.Rounded.CheckCircle
+                                DownloadStatus.COMPLETED -> if (task.mediaType == MediaType.AUDIO) AppIcons.Music else Icons.Rounded.CheckCircle
                                 DownloadStatus.FAILED -> Icons.Rounded.Warning
                                 else -> if (task.mediaType == MediaType.AUDIO) AppIcons.Music else AppIcons.Video
                             },
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = VeloGold
                         )
                     }
                 }
@@ -297,13 +321,13 @@ private fun DownloadTaskCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            color = MaterialTheme.colorScheme.primaryContainer,
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
                                 text = task.formatLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -321,6 +345,7 @@ private fun DownloadTaskCard(
             if (isActive) {
                 if (task.status == DownloadStatus.MERGING || task.status == DownloadStatus.QUEUED) {
                     LinearProgressIndicator(
+                        color = VeloGold,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
@@ -329,6 +354,7 @@ private fun DownloadTaskCard(
                 } else {
                     LinearProgressIndicator(
                         progress = { task.progress.coerceIn(0f, 1f) },
+                        color = VeloGold,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(6.dp)
@@ -347,8 +373,8 @@ private fun DownloadTaskCard(
                         Text(
                             text = if (eta.isNotBlank()) "$pct% • $eta" else "$pct%",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
+                            color = VeloGold,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = task.statusLine,
@@ -365,7 +391,7 @@ private fun DownloadTaskCard(
             } else {
                 if (task.status == DownloadStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -387,7 +413,7 @@ private fun DownloadTaskCard(
                 ) {
                     Text(
                         text = when (task.status) {
-                            DownloadStatus.COMPLETED -> "مكتمل • Downloads/VeloDL"
+                            DownloadStatus.COMPLETED -> "مكتمل"
                             DownloadStatus.FAILED -> "فشل"
                             DownloadStatus.CANCELED -> "ملغي"
                             else -> ""
@@ -402,7 +428,7 @@ private fun DownloadTaskCard(
                     )
 
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (task.status == DownloadStatus.COMPLETED &&
@@ -412,11 +438,14 @@ private fun DownloadTaskCard(
                                 onClick = onOpen,
                                 label = { Text("تشغيل") },
                                 leadingIcon = {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
                                 }
                             )
+                            IconButton(onClick = onMoveToVault) {
+                                Icon(AppIcons.Lock, contentDescription = "نقل للخزنة", modifier = Modifier.size(19.dp))
+                            }
                             IconButton(onClick = onShare) {
-                                Icon(Icons.Rounded.Share, contentDescription = "مشاركة")
+                                Icon(Icons.Rounded.Share, contentDescription = "مشاركة", modifier = Modifier.size(19.dp))
                             }
                         } else {
                             if (task.status == DownloadStatus.FAILED) {
@@ -433,7 +462,7 @@ private fun DownloadTaskCard(
                             }
                         }
                         IconButton(onClick = onDelete) {
-                            Icon(Icons.Rounded.Delete, contentDescription = "حذف")
+                            Icon(Icons.Rounded.Delete, contentDescription = "حذف", modifier = Modifier.size(19.dp))
                         }
                     }
                 }

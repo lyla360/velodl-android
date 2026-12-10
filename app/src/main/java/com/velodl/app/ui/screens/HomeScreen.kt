@@ -1,12 +1,13 @@
 package com.velodl.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,19 +19,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Clear
-import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,190 +39,438 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
-import com.velodl.app.data.DEFAULT_QUICK_SITES
-import com.velodl.app.data.DownloadStatus
-import com.velodl.app.data.DownloadTask
-import com.velodl.app.data.QuickSite
+import androidx.compose.ui.unit.sp
+import com.velodl.app.data.AppSettings
+import com.velodl.app.data.DEFAULT_PWA_APPS
+import com.velodl.app.data.MUSIC_PWA_APPS
+import com.velodl.app.data.PwaApp
 import com.velodl.app.ui.components.AppIcons
-import com.velodl.app.ui.components.SectionTitle
+import com.velodl.app.ui.components.PwaWebAppView
 import com.velodl.app.ui.state.MainViewModel
+import com.velodl.app.ui.theme.VeloGold
+import com.velodl.app.ui.theme.VeloGoldOn
 
 @Composable
 fun HomeScreen(
     searchInput: String,
-    tasks: List<DownloadTask>,
-    ytDlpVersion: String,
+    clipboardUrl: String?,
+    youtubeUrl: String,
+    youtubeLoadTrigger: Int,
+    activeStandalonePwa: PwaApp?,
+    settings: AppSettings,
+    isUpdatingEngine: Boolean,
+    isConvertingAudio: Boolean,
+    viewModel: MainViewModel,
+    onPickVideoForMp3: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // Sub-tabs matching Snaptube exact top navigation: Search | YouTube | Music | More
+    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var showAddPwaDialog by remember { mutableStateOf(false) }
+
+    // If a standalone PWA app was launched from More/Music, render it full-screen inside the tab!
+    if (activeStandalonePwa != null) {
+        PwaWebAppView(
+            initialUrl = activeStandalonePwa.url,
+            appTitle = activeStandalonePwa.name,
+            adBlockEnabled = settings.adBlockEnabled,
+            onDownloadClick = { url -> viewModel.openDownloadSheet(url) },
+            onCloseApp = viewModel::closeStandalonePwa,
+            modifier = modifier
+        )
+        return
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        // Signature Snaptube Tilted Social Icons Glass Mosaic (shown cleanly on Search sub-tab)
+        if (selectedSubTab == 0) {
+            TiltedSocialMosaicBackground(modifier = Modifier.align(Alignment.TopCenter))
+        }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Horizontal Sub-Tabs (Search | YouTube | Music | More) with Golden Indicator
+            val subTabs = listOf("بحث", "YouTube", "موسيقى", "المزيد")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                subTabs.forEachIndexed { index, label ->
+                    val isSelected = selectedSubTab == index
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { selectedSubTab = index }
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.onBackground
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(34.dp)
+                                .height(2.5.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(if (isSelected) VeloGold else Color.Transparent)
+                        )
+                    }
+                }
+            }
+
+            when (selectedSubTab) {
+                0 -> SnaptubeSearchHeroView(
+                    searchInput = searchInput,
+                    clipboardUrl = clipboardUrl,
+                    isUpdatingEngine = isUpdatingEngine,
+                    viewModel = viewModel,
+                    onOpenYouTubeTab = { selectedSubTab = 1 },
+                    modifier = Modifier.weight(1f)
+                )
+
+                // Standalone Embedded YouTube PWA App (zero browser chrome!)
+                1 -> PwaWebAppView(
+                    initialUrl = youtubeUrl,
+                    loadTrigger = youtubeLoadTrigger,
+                    appTitle = null,
+                    adBlockEnabled = settings.adBlockEnabled,
+                    onUrlChanged = viewModel::onYouTubeUrlChanged,
+                    onDownloadClick = { url -> viewModel.openDownloadSheet(url) },
+                    modifier = Modifier.weight(1f)
+                )
+
+                2 -> MusicHubView(
+                    isConvertingAudio = isConvertingAudio,
+                    onPickVideoForMp3 = onPickVideoForMp3,
+                    onLaunchPwa = viewModel::launchStandalonePwa,
+                    modifier = Modifier.weight(1f)
+                )
+
+                3 -> MorePwaHubView(
+                    customPwas = settings.customPwaApps,
+                    onLaunchPwa = { pwa ->
+                        if (pwa.id == "yt") {
+                            selectedSubTab = 1
+                        } else {
+                            viewModel.launchStandalonePwa(pwa)
+                        }
+                    },
+                    onOpenPlaylistPicker = { viewModel.openPlaylistPicker() },
+                    onAddCustomPwa = { showAddPwaDialog = true },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+
+    if (showAddPwaDialog) {
+        var nameInput by remember { mutableStateOf("") }
+        var urlInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddPwaDialog = false },
+            title = { Text("تثبيت موقع كتطبيق PWA") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("اسم الموقع / التطبيق") },
+                        placeholder = { Text("مثال: Dailymotion") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        label = { Text("رابط الموقع") },
+                        placeholder = { Text("https://www.dailymotion.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (urlInput.isNotBlank()) {
+                            viewModel.installCustomPwa(nameInput, urlInput)
+                            showAddPwaDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VeloGold, contentColor = VeloGoldOn)
+                ) {
+                    Text("تثبيت PWA", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddPwaDialog = false }) { Text("إلغاء") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SnaptubeSearchHeroView(
+    searchInput: String,
+    clipboardUrl: String?,
     isUpdatingEngine: Boolean,
     viewModel: MainViewModel,
-    onOpenBrowser: () -> Unit,
-    onOpenFilesTab: () -> Unit,
+    onOpenYouTubeTab: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
-    val isUrl = viewModel.looksLikeUrl(searchInput)
-    val recentCompleted = tasks.filter { it.status == DownloadStatus.COMPLETED }.take(3)
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        // Auto-updating yt-dlp banner
-        AnimatedVisibility(visible = isUpdatingEngine) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Text(
-                        text = "جاري تحديث محرك yt-dlp إلى أحدث إصدار تلقائياً...",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
+        // Bold Iconic Golden Wordmark (Exact Snaptube aesthetic!)
+        Text(
+            text = "VeloDL",
+            color = VeloGold,
+            fontSize = 38.sp,
+            fontWeight = FontWeight.ExtraBold,
+            letterSpacing = (-0.8).sp
+        )
 
-        // 1. Snaptube Hero Search & URL Card
-        ElevatedCard(
-            shape = RoundedCornerShape(26.dp),
-            modifier = Modifier.fillMaxWidth()
+        Spacer(Modifier.height(26.dp))
+
+        // Ultra-Clean Frosted Glass Pill Search Bar with Golden Circular Search Button
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)),
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
         ) {
-            Box(
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                MaterialTheme.colorScheme.surface
-                            )
-                        )
-                    )
-                    .padding(16.dp)
+                    .fillMaxSize()
+                    .padding(start = 16.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "VeloDL",
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = "ابحث في يوتيوب أو الصق أي رابط للتحميل الفوري",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                Icon(
+                    imageVector = AppIcons.Download,
+                    contentDescription = "لصق رابط",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable {
+                            clipboard.getText()?.text?.let { pasted ->
+                                viewModel.onSearchInputChange(pasted)
+                                if (viewModel.looksLikeUrl(pasted)) {
+                                    viewModel.openDownloadSheet(pasted)
+                                }
+                            }
                         }
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text(
-                                text = "yt-dlp $ytDlpVersion",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
+                )
 
-                    OutlinedTextField(
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (searchInput.isEmpty()) {
+                        Text(
+                            text = "ابحث أو الصق رابطاً للتحميل",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
                         value = searchInput,
                         onValueChange = viewModel::onSearchInputChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        placeholder = { Text("ابحث عن فيديو أو الصق رابطاً...") },
                         singleLine = true,
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (isUrl) AppIcons.Download else Icons.Rounded.Search,
-                                contentDescription = null
-                            )
-                        },
-                        trailingIcon = {
-                            if (searchInput.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.onSearchInputChange("") }) {
-                                    Icon(Icons.Rounded.Clear, contentDescription = "مسح")
-                                }
-                            } else {
-                                IconButton(onClick = {
-                                    clipboard.getText()?.text?.let { pasted ->
-                                        viewModel.onSearchInputChange(pasted)
-                                        if (viewModel.looksLikeUrl(pasted)) {
-                                            viewModel.openDownloadSheet(pasted)
-                                        }
-                                    }
-                                }) {
-                                    Icon(AppIcons.Paste, contentDescription = "لصق")
-                                }
-                            }
-                        },
+                        textStyle = TextStyle(
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = 14.sp
+                        ),
+                        cursorBrush = SolidColor(VeloGold),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
-                            onSearch = { viewModel.submitSearchOrUrl(onOpenBrowser) }
-                        )
+                            onSearch = { viewModel.submitSearchOrUrl(onOpenYouTubeTab) }
+                        ),
+                        modifier = Modifier.fillMaxWidth()
                     )
+                }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                if (searchInput.isNotEmpty()) {
+                    IconButton(
+                        onClick = { viewModel.onSearchInputChange("") },
+                        modifier = Modifier.size(28.dp)
                     ) {
-                        Button(
-                            onClick = { viewModel.submitSearchOrUrl(onOpenBrowser) },
-                            enabled = searchInput.isNotBlank(),
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(16.dp),
-                            contentPadding = PaddingValues(vertical = 12.dp),
-                            colors = if (isUrl) {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFFFFB300),
-                                    contentColor = Color(0xFF1A1200)
-                                )
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "مسح",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                // Golden Circular Search / Download Action Button
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(VeloGold)
+                        .clickable {
+                            if (searchInput.isBlank()) {
+                                clipboard.getText()?.text?.let { pasted ->
+                                    if (pasted.isNotBlank()) {
+                                        viewModel.onSearchInputChange(pasted)
+                                        viewModel.submitSearchOrUrl(onOpenYouTubeTab)
+                                    }
+                                }
                             } else {
-                                ButtonDefaults.buttonColors()
+                                viewModel.submitSearchOrUrl(onOpenYouTubeTab)
                             }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "بحث أو تحميل",
+                        tint = VeloGoldOn,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        // Subtle Smart Clipboard Detection Pill (appears only when a URL is copied)
+        AnimatedVisibility(visible = !clipboardUrl.isNullOrBlank()) {
+            clipboardUrl?.let { detected ->
+                Surface(
+                    onClick = {
+                        viewModel.dismissClipboardSuggestion()
+                        viewModel.openDownloadSheet(detected)
+                    },
+                    shape = CircleShape,
+                    color = VeloGold.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.35f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(AppIcons.Paste, contentDescription = null, tint = VeloGold, modifier = Modifier.size(15.dp))
+                        Text(
+                            text = "تم اكتشاف رابط في الحافظة • اضغط للتحميل",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = VeloGold,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Subtle auto-update indicator when updating yt-dlp on first run
+        AnimatedVisibility(visible = isUpdatingEngine) {
+            Row(
+                modifier = Modifier.padding(top = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = VeloGold)
+                Text(
+                    text = "جاري تحديث yt-dlp لأحدث إصدار...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(Modifier.height(72.dp))
+    }
+}
+
+@Composable
+private fun TiltedSocialMosaicBackground(modifier: Modifier = Modifier) {
+    val bgColor = MaterialTheme.colorScheme.background
+    val mosaicBadges = listOf(
+        Pair("f", Color(0xFF1877F2)),
+        Pair("▶", Color(0xFFFF0000)),
+        Pair("IG", Color(0xFFE1306C)),
+        Pair("♪", Color(0xFF111111)),
+        Pair("X", Color(0xFF1E293B)),
+        Pair("WA", Color(0xFF25D366)),
+        Pair("SC", Color(0xFFFF5500)),
+        Pair("VM", Color(0xFF1AB7EA)),
+        Pair("RD", Color(0xFFFF4500)),
+        Pair("▶", Color(0xFFE52D27)),
+        Pair("f", Color(0xFF1877F2)),
+        Pair("IG", Color(0xFFDD2A7B))
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(290.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .rotate(-17f)
+                .alpha(0.18f)
+                .padding(top = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            mosaicBadges.chunked(4).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    row.forEach { (badge, color) ->
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(color),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = if (isUrl) AppIcons.Download else Icons.Rounded.Search,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
                             Text(
-                                text = if (isUrl) "اختيار الجودة والتحميل" else "بحث في المتصفح",
-                                fontWeight = FontWeight.Bold
+                                text = badge,
+                                color = Color.White,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Black
                             )
                         }
                     }
@@ -230,142 +478,210 @@ fun HomeScreen(
             }
         }
 
-        // 2. Quick Sites Grid (Snaptube Style)
-        Card(
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-            ),
+        // Smooth fade into pure obsidian background
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.6f to bgColor.copy(alpha = 0.72f),
+                        1f to bgColor
+                    )
+                )
+        )
+    }
+}
+
+@Composable
+private fun MusicHubView(
+    isConvertingAudio: Boolean,
+    onPickVideoForMp3: () -> Unit,
+    onLaunchPwa: (PwaApp) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Local Video -> MP3 Converter Card (FFmpeg)
+        Surface(
+            onClick = onPickVideoForMp3,
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+            border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(VeloGold),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isConvertingAudio) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = VeloGoldOn)
+                    } else {
+                        Icon(AppIcons.Music, contentDescription = null, tint = VeloGoldOn)
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "محوّل فيديو الهاتف إلى MP3",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (isConvertingAudio) "جاري استخراج الصوت عبر FFmpeg..."
+                        else "اختر أي فيديو من معرض هاتفك لاستخراج صوت MP3 320K",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Music PWA Platforms
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                SectionTitle("المواقع السريعة — تصفح وحمّل مباشرة")
-
-                DEFAULT_QUICK_SITES.chunked(4).forEach { rowSites ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        rowSites.forEach { site ->
-                            QuickSiteTile(
-                                site = site,
-                                onClick = {
-                                    viewModel.navigateBrowser(site.url)
-                                    onOpenBrowser()
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Recent Completed Downloads Shortcut
-        if (recentCompleted.isNotEmpty()) {
-            Card(
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SectionTitle("أحدث ملفاتك")
-                        TextButton(onClick = onOpenFilesTab) {
-                            Text("عرض الكل")
-                        }
-                    }
-
-                    recentCompleted.forEach { task ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onOpenFilesTab() }
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 64.dp, height = 42.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (!task.thumbnailUrl.isNullOrBlank()) {
-                                    AsyncImage(
-                                        model = task.thumbnailUrl,
-                                        contentDescription = task.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = task.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = task.formatLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Snaptube Quick Guide Card
-        Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
                 Text(
-                    text = "كيف تحمّل بأسرع طريقة؟",
+                    text = "تطبيقات الصوتيات المدمجة (PWA)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
-                Text(
-                    text = "• اضغط على أي موقع أعلاه لتصفحه، ثم اضغط زر «تحميل» الأصفر العائم لفتح قائمة الجودات فوراً.\n• أو شارك أي رابط من تطبيق YouTube / TikTok / Instagram مباشرة إلى VeloDL.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    MUSIC_PWA_APPS.forEach { app ->
+                        PwaAppTile(pwa = app, onClick = { onLaunchPwa(app) }, modifier = Modifier.weight(1f))
+                    }
+                }
             }
         }
-
-        Spacer(Modifier.height(10.dp))
     }
 }
 
 @Composable
-private fun QuickSiteTile(
-    site: QuickSite,
+private fun MorePwaHubView(
+    customPwas: List<PwaApp>,
+    onLaunchPwa: (PwaApp) -> Unit,
+    onOpenPlaylistPicker: () -> Unit,
+    onAddCustomPwa: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val allPwas = DEFAULT_PWA_APPS + customPwas
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "التطبيقات المثبّتة داخل VeloDL (PWA)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(
+                        onClick = onAddCustomPwa,
+                        shape = CircleShape,
+                        color = VeloGold.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = VeloGold, modifier = Modifier.size(15.dp))
+                            Text("تثبيت موقع", style = MaterialTheme.typography.labelSmall, color = VeloGold, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                allPwas.chunked(4).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Start
+                    ) {
+                        row.forEach { pwa ->
+                            PwaAppTile(
+                                pwa = pwa,
+                                onClick = { onLaunchPwa(pwa) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(4 - row.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Playlist Picker shortcut
+        Surface(
+            onClick = onOpenPlaylistPicker,
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(AppIcons.Playlist, contentDescription = null, tint = VeloGold, modifier = Modifier.size(26.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("منتقي قوائم التشغيل (Playlist Picker)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "اختر فيديوهات محددة من أي قائمة تشغيل لتحميلها دفعة واحدة",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PwaAppTile(
+    pwa: PwaApp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -380,19 +696,20 @@ private fun QuickSiteTile(
         Box(
             modifier = Modifier
                 .size(50.dp)
-                .clip(CircleShape)
-                .background(Color(site.accentHex)),
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(pwa.accentHex))
+                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp)),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = site.badge,
+                text = pwa.badge,
                 color = Color.White,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.ExtraBold
             )
         }
         Text(
-            text = site.name,
+            text = pwa.name,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

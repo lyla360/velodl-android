@@ -12,48 +12,64 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.velodl.app.data.ThemeMode
 
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF1A56DB),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCE7FF),
-    onPrimaryContainer = Color(0xFF001B4B),
-    secondary = Color(0xFF4F5D75),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDCE2F0),
-    onSecondaryContainer = Color(0xFF151E2E),
-    tertiary = Color(0xFF006B5B),
-    onTertiary = Color.White,
-    background = Color(0xFFF8F9FC),
-    onBackground = Color(0xFF191C20),
-    surface = Color(0xFFF8F9FC),
-    onSurface = Color(0xFF191C20),
-    surfaceVariant = Color(0xFFE3E7F0),
-    onSurfaceVariant = Color(0xFF44474F)
+val VeloGold = Color(0xFFFFC107)
+val VeloGoldDeep = Color(0xFFFF9F00)
+val VeloGoldOn = Color(0xFF14120A)
+val VeloObsidianBg = Color(0xFF121214)
+val VeloGlassDark = Color(0xFF1C1D22)
+val VeloGlassBorderDark = Color(0x22FFFFFF)
+val VeloGlassLight = Color(0xD9FFFFFF)
+val VeloGlassBorderLight = Color(0x200F172A)
+
+private val SnaptubeObsidianDark = darkColorScheme(
+    primary = VeloGold,
+    onPrimary = VeloGoldOn,
+    primaryContainer = Color(0xFF332907),
+    onPrimaryContainer = Color(0xFFFFE58F),
+    secondary = Color(0xFF38BDF8),
+    onSecondary = Color(0xFF002030),
+    secondaryContainer = Color(0xFF1E2430),
+    onSecondaryContainer = Color(0xFFE4EAFA),
+    tertiary = Color(0xFF22C55E),
+    onTertiary = Color(0xFF00210B),
+    tertiaryContainer = Color(0xFF123020),
+    onTertiaryContainer = Color(0xFF86EFAC),
+    background = VeloObsidianBg,
+    onBackground = Color(0xFFF4F4F6),
+    surface = VeloObsidianBg,
+    onSurface = Color(0xFFF4F4F6),
+    surfaceVariant = VeloGlassDark,
+    onSurfaceVariant = Color(0xFFA8AAB8),
+    error = Color(0xFFFB7185),
+    errorContainer = Color(0xFF3A1520),
+    onErrorContainer = Color(0xFFFFCBD4)
 )
 
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFFAEC6FF),
-    onPrimary = Color(0xFF002D72),
-    primaryContainer = Color(0xFF0F3E9E),
-    onPrimaryContainer = Color(0xFFDCE7FF),
-    secondary = Color(0xFFBCC6DC),
-    onSecondary = Color(0xFF263042),
-    secondaryContainer = Color(0xFF3C4759),
-    onSecondaryContainer = Color(0xFFDCE2F0),
-    tertiary = Color(0xFF6DDAC4),
-    onTertiary = Color(0xFF00382F),
-    background = Color(0xFF101318),
-    onBackground = Color(0xFFE2E2E8),
-    surface = Color(0xFF101318),
-    onSurface = Color(0xFFE2E2E8),
-    surfaceVariant = Color(0xFF262A33),
-    onSurfaceVariant = Color(0xFFC4C6D0)
+private val FrostedIceLight = lightColorScheme(
+    primary = Color(0xFFE09200),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFF0C2),
+    onPrimaryContainer = Color(0xFF2E1C00),
+    secondary = Color(0xFF0284C7),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE2ECF9),
+    onSecondaryContainer = Color(0xFF0C223B),
+    tertiary = Color(0xFF059669),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFD1FAE5),
+    onTertiaryContainer = Color(0xFF022C22),
+    background = Color(0xFFF3F5FA),
+    onBackground = Color(0xFF111827),
+    surface = Color(0xFFF3F5FA),
+    onSurface = Color(0xFF111827),
+    surfaceVariant = Color(0xFFFFFFFF),
+    onSurfaceVariant = Color(0xFF4B5563)
 )
 
 @Composable
 fun VeloDLTheme(
-    themeMode: ThemeMode = ThemeMode.SYSTEM,
-    dynamicColor: Boolean = true,
+    themeMode: ThemeMode = ThemeMode.DARK,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (themeMode) {
@@ -67,8 +83,8 @@ fun VeloDLTheme(
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> DarkColors
-        else -> LightColors
+        darkTheme -> SnaptubeObsidianDark
+        else -> FrostedIceLight
     }
 
     MaterialTheme(

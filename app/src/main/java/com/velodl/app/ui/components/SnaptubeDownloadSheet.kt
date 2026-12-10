@@ -1,13 +1,13 @@
 package com.velodl.app.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -32,7 +31,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -54,6 +55,7 @@ import com.velodl.app.data.QualityPreset
 import com.velodl.app.data.VideoContainer
 import com.velodl.app.ui.state.DownloadSheetState
 import com.velodl.app.ui.state.MainViewModel
+import com.velodl.app.ui.theme.VeloGold
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -70,6 +72,7 @@ fun SnaptubeDownloadSheet(
     ModalBottomSheet(
         onDismissRequest = viewModel::dismissDownloadSheet,
         sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -80,7 +83,7 @@ fun SnaptubeDownloadSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Header with Video Preview
+            // 1. Header with Preview
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -88,9 +91,9 @@ fun SnaptubeDownloadSheet(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = 112.dp, height = 68.dp)
+                        .size(width = 110.dp, height = 66.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                        .background(MaterialTheme.colorScheme.background),
                     contentAlignment = Alignment.Center
                 ) {
                     val thumb = state.preview?.thumbnailUrl
@@ -103,7 +106,7 @@ fun SnaptubeDownloadSheet(
                         )
                         if (state.preview.durationSeconds > 0L) {
                             Surface(
-                                color = Color.Black.copy(alpha = 0.72f),
+                                color = Color.Black.copy(alpha = 0.78f),
                                 shape = RoundedCornerShape(6.dp),
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
@@ -118,13 +121,13 @@ fun SnaptubeDownloadSheet(
                             }
                         }
                     } else if (state.isFetching) {
-                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(
-                            imageVector = AppIcons.Video,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.dp,
+                            color = VeloGold
                         )
+                    } else {
+                        Icon(AppIcons.Video, contentDescription = null, tint = VeloGold)
                     }
                 }
 
@@ -139,10 +142,9 @@ fun SnaptubeDownloadSheet(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val sub = state.preview?.uploader?.takeIf { it.isNotBlank() }
-                        ?: if (state.isFetching) "يمكنك اختيار الجودة فوراً دون انتظار" else state.url
                     Text(
-                        text = sub,
+                        text = state.preview?.uploader?.takeIf { it.isNotBlank() }
+                            ?: if (state.isFetching) "يمكنك اختيار الجودة فوراً" else state.url,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -158,7 +160,7 @@ fun SnaptubeDownloadSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "تنبيه التحليل: ${state.fetchError}",
+                        text = state.fetchError,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(10.dp)
@@ -166,27 +168,91 @@ fun SnaptubeDownloadSheet(
                 }
             }
 
-            HorizontalDivider()
+            // 2. Interactive Video Trimmer (--download-sections)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(AppIcons.Trim, contentDescription = null, tint = VeloGold, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "قصّ المقطع قبل التحميل (Trim)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Switch(
+                            checked = state.trimEnabled,
+                            onCheckedChange = viewModel::toggleSheetTrim
+                        )
+                    }
 
-            // 2. Music / Audio Section (Snaptube Style)
+                    AnimatedVisibility(visible = state.trimEnabled) {
+                        val maxDur = (state.preview?.durationSeconds?.takeIf { it > 5L } ?: 600L).toFloat()
+                        val startVal = state.trimStartSec.toFloat().coerceIn(0f, maxDur - 1f)
+                        val endVal = state.trimEndSec.toFloat().coerceIn(startVal + 1f, maxDur)
+
+                        Column(modifier = Modifier.padding(top = 6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "البداية: ${formatDuration(startVal.toLong())}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = VeloGold,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "المدة: ${formatDuration((endVal - startVal).toLong())}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "النهاية: ${formatDuration(endVal.toLong())}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = VeloGold,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            RangeSlider(
+                                value = startVal..endVal,
+                                onValueChange = { range ->
+                                    viewModel.setSheetTrimRange(
+                                        range.start.toLong(),
+                                        range.endInclusive.toLong().coerceAtLeast(range.start.toLong() + 1L)
+                                    )
+                                },
+                                valueRange = 0f..maxDur
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+
+            // 3. Music / Audio Section
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = AppIcons.Music,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = "الموسيقى / الصوت",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
+                Icon(AppIcons.Music, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
+                Text("الموسيقى / الصوت", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             }
 
-            val audioEstSize = state.preview?.estimateAudioSizeBytes() ?: 0L
+            val audioEst = state.preview?.estimateAudioSizeBytes() ?: 0L
             val audioOptions = listOf(
                 Triple("MP3 128K", "حجم صغير", Pair(AudioContainer.MP3, 128)),
                 Triple("MP3 320K", "أعلى جودة", Pair(AudioContainer.MP3, 320)),
@@ -203,7 +269,7 @@ fun SnaptubeDownloadSheet(
                         pairRow.forEach { (title, sub, pair) ->
                             QualityOptionTile(
                                 title = title,
-                                subtitle = if (audioEstSize > 0L) "$sub • ~${formatBytes(audioEstSize)}" else sub,
+                                subtitle = if (audioEst > 0L) "$sub • ~${formatBytes(audioEst)}" else sub,
                                 badgeColor = MaterialTheme.colorScheme.tertiaryContainer,
                                 badgeContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                                 onClick = {
@@ -217,7 +283,7 @@ fun SnaptubeDownloadSheet(
                 }
             }
 
-            // 3. Video Section (Snaptube Style)
+            // 4. Video Section
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -227,17 +293,8 @@ fun SnaptubeDownloadSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = AppIcons.Video,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = "الفيديو",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Icon(AppIcons.Video, contentDescription = null, tint = VeloGold, modifier = Modifier.size(18.dp))
+                    Text("الفيديو", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -268,9 +325,10 @@ fun SnaptubeDownloadSheet(
                     ) {
                         pairRow.forEach { preset ->
                             val estBytes = state.preview?.estimateVideoSizeBytes(preset.maxHeight) ?: 0L
-                            val subtitle = when {
-                                estBytes > 0L -> "~${formatBytes(estBytes)} • ${state.videoContainer.label}"
-                                else -> state.videoContainer.label
+                            val subtitle = if (estBytes > 0L) {
+                                "~${formatBytes(estBytes)} • ${state.videoContainer.label}"
+                            } else {
+                                state.videoContainer.label
                             }
                             QualityOptionTile(
                                 title = preset.label,
@@ -288,11 +346,11 @@ fun SnaptubeDownloadSheet(
                 }
             }
 
-            // 4. Advanced Options Accordion
+            // 5. Advanced Options
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    containerColor = MaterialTheme.colorScheme.background.copy(alpha = 0.5f)
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -310,16 +368,8 @@ fun SnaptubeDownloadSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = AppIcons.Tune,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "خيارات متقدمة (الترجمات / SponsorBlock / قوائم التشغيل)",
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                            Icon(AppIcons.Tune, contentDescription = null, tint = VeloGold, modifier = Modifier.size(18.dp))
+                            Text("خيارات متقدمة (الترجمات / SponsorBlock / أوامر)", style = MaterialTheme.typography.labelLarge)
                         }
                         Icon(
                             imageVector = if (showAdvanced) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
@@ -364,7 +414,6 @@ fun SnaptubeDownloadSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 label = { Text("أوامر yt-dlp إضافية") },
-                                placeholder = { Text("--download-sections *00:00-01:00") },
                                 singleLine = true
                             )
                         }
@@ -387,11 +436,12 @@ private fun QualityOptionTile(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        color = MaterialTheme.colorScheme.background.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
         modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
