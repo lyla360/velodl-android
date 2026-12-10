@@ -22,8 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Refresh
@@ -94,14 +94,14 @@ fun BrowserScreen(
                         enabled = canGoBack,
                         modifier = Modifier.size(38.dp)
                     ) {
-                        Icon(Icons.Rounded.ArrowForward, contentDescription = "رجوع", modifier = Modifier.size(20.dp))
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "رجوع", modifier = Modifier.size(20.dp))
                     }
                     IconButton(
                         onClick = { webViewRef?.goForward() },
                         enabled = canGoForward,
                         modifier = Modifier.size(38.dp)
                     ) {
-                        Icon(Icons.Rounded.ArrowBack, contentDescription = "تقدم", modifier = Modifier.size(20.dp))
+                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "تقدم", modifier = Modifier.size(20.dp))
                     }
 
                     Surface(

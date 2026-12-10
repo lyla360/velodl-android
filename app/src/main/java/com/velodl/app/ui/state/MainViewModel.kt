@@ -88,21 +88,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun initializeAndAutoUpdateEngine() {
         viewModelScope.launch(Dispatchers.IO) {
-            if (!engine.isInitialized) {
-                engine.init()
-            }
-            val currentVersion = engine.getVersion()
-            _ytDlpVersion.value = currentVersion
-
-            val currentSettings = settingsRepo.settingsFlow.first()
-            if (currentSettings.autoUpdateYtDlp && engine.isVersionOutdated(currentVersion)) {
-                _isUpdatingEngine.value = true
-                val res = engine.updateEngine(nightly = false)
-                _isUpdatingEngine.value = false
-                res.onSuccess { msg ->
-                    _ytDlpVersion.value = engine.getVersion()
-                    emitMessage(msg)
+            runCatching {
+                if (!engine.isInitialized) {
+                    engine.init()
                 }
+                val currentVersion = engine.getVersion()
+                _ytDlpVersion.value = currentVersion
+
+                val currentSettings = settingsRepo.settingsFlow.first()
+                if (currentSettings.autoUpdateYtDlp && engine.isVersionOutdated(currentVersion)) {
+                    _isUpdatingEngine.value = true
+                    val res = engine.updateEngine(nightly = false)
+                    _isUpdatingEngine.value = false
+                    res.onSuccess { msg ->
+                        _ytDlpVersion.value = engine.getVersion()
+                        emitMessage(msg)
+                    }
+                }
+            }.onFailure {
+                _isUpdatingEngine.value = false
+                _ytDlpVersion.value = engine.getVersion()
             }
         }
     }

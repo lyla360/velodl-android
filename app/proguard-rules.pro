@@ -1,27 +1,42 @@
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions
+-dontobfuscate
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions,RuntimeVisibleAnnotations,AnnotationDefault
 
-# youtubedl-android + Jackson mapper (critical for VideoInfo JSON deserialization)
+# App classes & ViewModels
+-keep class com.velodl.app.** { *; }
+-keep class * extends androidx.lifecycle.ViewModel { <init>(...); }
+-keep class * extends androidx.lifecycle.AndroidViewModel { <init>(...); }
+
+# youtubedl-android + Apache Commons Compress/IO + Jackson (exact rules used by Seal)
 -keep class com.yausername.** { *; }
+-keep class org.apache.commons.compress.** { *; }
+-keep class org.apache.commons.io.** { *; }
 -keep class com.fasterxml.jackson.** { *; }
 -dontwarn com.fasterxml.jackson.**
+-dontwarn org.apache.commons.compress.**
 -dontwarn org.apache.commons.io.**
 -dontwarn java.nio.file.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
+-dontwarn javax.xml.**
+-dontwarn org.w3c.**
 
-# Kotlinx Serialization
--keepattributes RuntimeVisibleAnnotations,AnnotationDefault
+# Official Kotlinx Serialization rules
 -dontwarn kotlinx.serialization.**
--keepclassmembers class kotlinx.serialization.json.** {
-    *** Companion;
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1> {
+    static <1>$Companion Companion;
 }
--keepclasseswithmembers class kotlinx.serialization.json.** {
+-if @kotlinx.serialization.Serializable class **
+-keepclassmembers class <1> {
+    static **$* *;
+}
+-keepclassmembers class <2>$<3> {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-if @kotlinx.serialization.Serializable class ** {
+    public static ** INSTANCE;
+}
+-keepclassmembers class <1> {
+    public static <1> INSTANCE;
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class com.velodl.app.data.**$$serializer { *; }
--keepclassmembers class com.velodl.app.data.** {
-    *** Companion;
-}
--keepclasseswithmembers class com.velodl.app.data.** {
-    kotlinx.serialization.KSerializer serializer(...);
-}
--keep class com.velodl.app.data.** { *; }

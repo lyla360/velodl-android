@@ -1,18 +1,30 @@
 package com.velodl.app
 
 import android.app.Application
+import android.content.Intent
+import android.os.Build
+import android.util.Log
 import com.velodl.app.data.HistoryRepository
 import com.velodl.app.data.SettingsRepository
 import com.velodl.app.engine.DownloadManager
 import com.velodl.app.engine.YtDlpEngine
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import kotlin.system.exitProcess
 
 class VeloDLApp : Application() {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("VeloDLApp", "Background coroutine error", throwable)
+    }
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
 
     lateinit var settingsRepository: SettingsRepository
         private set
@@ -28,6 +40,11 @@ class VeloDLApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && getProcessName().endsWith(":crash")) {
+            return
+        }
+        installCrashShield()
+
         settingsRepository = SettingsRepository(this)
         historyRepository = HistoryRepository(this)
         ytDlpEngine = YtDlpEngine(this)
@@ -38,9 +55,38 @@ class VeloDLApp : Application() {
             settingsRepository = settingsRepository
         )
 
-        // Initialize yt-dlp, FFmpeg, and Aria2c off the main thread
         appScope.launch {
             ytDlpEngine.init()
+        }
+    }
+
+    private fun installCrashShield() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val sw = StringWriter()
+                throwable.printStackTrace(PrintWriter(sw))
+                val report = buildString {
+                    appendLine("VeloDL ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                    appendLine("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                    appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+                    appendLine("Thread: ${thread.name}")
+                    appendLine()
+                    append(sw.toString())
+                }
+                runCatching {
+                    File(filesDir, "last_crash.txt").writeText(report)
+                }
+                val intent = Intent(this, CrashActivity::class.java).apply {
+                    putExtra(CrashActivity.EXTRA_STACKTRACE, report)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                }
+                startActivity(intent)
+                android.os.Process.killProcess(android.os.Process.myPid())
+                exitProcess(10)
+            } catch (_: Throwable) {
+                previous?.uncaughtException(thread, throwable)
+            }
         }
     }
 }

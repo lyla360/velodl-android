@@ -33,7 +33,7 @@ class YtDlpEngine(private val context: Context) {
             FFmpeg.getInstance().init(context)
             isInitialized = true
             initError = null
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.e(TAG, "Failed to initialize yt-dlp engine", e)
             initError = e.message ?: "فشل تهيئة محرك yt-dlp"
         }
@@ -168,7 +168,7 @@ class YtDlpEngine(private val context: Context) {
                 ?: throw IllegalStateException("اكتمل التنفيذ ولكن لم يتم العثور على ملف وسائط ناتج.")
 
             Result.success(exported)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         } finally {
             runCatching { stagingDir.deleteRecursively() }
