@@ -104,7 +104,8 @@ class YtDlpEngine(private val context: Context) {
             if (fmtArray != null) {
                 for (i in 0 until fmtArray.length()) {
                     val fmt = fmtArray.optJSONObject(i) ?: continue
-                    val id = fmt.optString("format_id", "").ifBlank { continue }
+                    val id = fmt.optString("format_id", "")
+                    if (id.isBlank()) continue
                     val ext = fmt.optString("ext", "unknown")
                     val vcodec = fmt.optString("vcodec", "none")
                     val acodec = fmt.optString("acodec", "none")
