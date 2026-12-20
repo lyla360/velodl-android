@@ -22,6 +22,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -34,6 +36,8 @@ class DownloadManager(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    // Limit simultaneous yt-dlp processes so large playlists download smoothly without OOM/lag
+    private val downloadSemaphore = Semaphore(permits = 2)
 
     val tasks: StateFlow<List<DownloadTask>> = historyRepository.tasks
 
@@ -182,59 +186,76 @@ class DownloadManager(
 
             historyRepository.updateTask(taskId) {
                 it.copy(
-                    status = DownloadStatus.DOWNLOADING,
-                    statusLine = "جاري بدء التحميل في الخلفية..."
+                    status = DownloadStatus.QUEUED,
+                    statusLine = "في قائمة الانتظار (حتى 2 تحميل متزامن)..."
                 )
             }
 
-            val mergedConfig = initialTask.config.copy(
-                concurrentFragments = settings.concurrentFragments,
-                youtubeClient = settings.youtubeClient
-            )
-
-            val useDedicatedTikTok = TikTokNoWatermarkEngine.isTikTokUrl(mergedConfig.url) &&
-                mergedConfig.trimStartSec == null &&
-                mergedConfig.customArgs.isBlank()
-
-            val onProgressCallback: (Float, Long, String) -> Unit = { progress, eta, line ->
-                val isMerging = line.contains("[Merger]", ignoreCase = true) ||
-                    line.contains("[ExtractAudio]", ignoreCase = true) ||
-                    line.contains("[EmbedThumbnail]", ignoreCase = true) ||
-                    line.contains("[Metadata]", ignoreCase = true) ||
-                    line.contains("Downloads/VeloDL", ignoreCase = true)
-
-                val normalizedProgress = if (progress >= 0f) (progress / 100f).coerceIn(0f, 1f) else -1f
-                val displayLine = when {
-                    line.contains("Downloads/VeloDL") -> line
-                    isMerging -> "جاري الدمج والمعالجة عبر FFmpeg..."
-                    line.startsWith("VELODL_FILEPATH:") -> "جاري نقل الملف النهائي..."
-                    line.isNotBlank() -> line.take(90)
-                    else -> "جاري التحميل..."
+            downloadSemaphore.withPermit {
+                historyRepository.updateTask(taskId) {
+                    it.copy(
+                        status = DownloadStatus.DOWNLOADING,
+                        statusLine = "جاري بدء التحميل في الخلفية..."
+                    )
                 }
 
-                scope.launch {
-                    historyRepository.updateTask(taskId) { current ->
-                        current.copy(
-                            status = if (isMerging) DownloadStatus.MERGING else DownloadStatus.DOWNLOADING,
-                            progress = if (normalizedProgress >= 0f) normalizedProgress else current.progress,
-                            etaSeconds = eta,
-                            statusLine = displayLine
-                        )
+                val mergedConfig = initialTask.config.copy(
+                    concurrentFragments = settings.concurrentFragments,
+                    youtubeClient = settings.youtubeClient
+                )
+
+                val useDedicatedTikTok = TikTokNoWatermarkEngine.isTikTokUrl(mergedConfig.url) &&
+                    mergedConfig.trimStartSec == null &&
+                    mergedConfig.customArgs.isBlank()
+
+                val onProgressCallback: (Float, Long, String) -> Unit = { progress, eta, line ->
+                    val isMerging = line.contains("[Merger]", ignoreCase = true) ||
+                        line.contains("[ExtractAudio]", ignoreCase = true) ||
+                        line.contains("[EmbedThumbnail]", ignoreCase = true) ||
+                        line.contains("[Metadata]", ignoreCase = true) ||
+                        line.contains("Downloads/VeloDL", ignoreCase = true)
+
+                    val normalizedProgress = if (progress >= 0f) (progress / 100f).coerceIn(0f, 1f) else -1f
+                    val displayLine = when {
+                        line.contains("Downloads/VeloDL") -> line
+                        isMerging -> "جاري الدمج والمعالجة عبر FFmpeg..."
+                        line.startsWith("VELODL_FILEPATH:") -> "جاري نقل الملف النهائي..."
+                        line.isNotBlank() -> line.take(90)
+                        else -> "جاري التحميل..."
+                    }
+
+                    scope.launch {
+                        historyRepository.updateTask(taskId) { current ->
+                            current.copy(
+                                status = if (isMerging) DownloadStatus.MERGING else DownloadStatus.DOWNLOADING,
+                                progress = if (normalizedProgress >= 0f) normalizedProgress else current.progress,
+                                etaSeconds = eta,
+                                statusLine = displayLine
+                            )
+                        }
                     }
                 }
-            }
 
-            val result = if (useDedicatedTikTok) {
-                val ttResult = TikTokNoWatermarkEngine.downloadNoWatermark(
-                    context = context,
-                    taskId = taskId,
-                    config = mergedConfig,
-                    onProgress = onProgressCallback
-                )
-                if (ttResult.isSuccess) {
-                    ttResult
+                val result = if (useDedicatedTikTok) {
+                    val ttResult = TikTokNoWatermarkEngine.downloadNoWatermark(
+                        context = context,
+                        taskId = taskId,
+                        config = mergedConfig,
+                        onProgress = onProgressCallback
+                    )
+                    if (ttResult.isSuccess) {
+                        ttResult
+                    } else {
+                        // Fallback automatically to yt-dlp if TikWM fails
+                        engine.executeDownload(
+                            processId = taskId,
+                            config = mergedConfig,
+                            cookiesContent = settings.cookiesContent,
+                            autoSyncBrowserCookies = settings.autoSyncBrowserCookies,
+                            onProgress = onProgressCallback
+                        )
+                    }
                 } else {
-                    // Fallback automatically to yt-dlp if TikWM fails
                     engine.executeDownload(
                         processId = taskId,
                         config = mergedConfig,
@@ -243,53 +264,45 @@ class DownloadManager(
                         onProgress = onProgressCallback
                     )
                 }
-            } else {
-                engine.executeDownload(
-                    processId = taskId,
-                    config = mergedConfig,
-                    cookiesContent = settings.cookiesContent,
-                    autoSyncBrowserCookies = settings.autoSyncBrowserCookies,
-                    onProgress = onProgressCallback
-                )
-            }
 
-            result.fold(
-                onSuccess = { exported ->
-                    val finalTitle = if (initialTask.title == initialTask.url) {
-                        exported.fileName.substringBeforeLast('.')
-                    } else {
-                        initialTask.title
-                    }
+                result.fold(
+                    onSuccess = { exported ->
+                        val finalTitle = if (initialTask.title == initialTask.url) {
+                            exported.fileName.substringBeforeLast('.')
+                        } else {
+                            initialTask.title
+                        }
 
-                    historyRepository.updateTask(taskId) {
-                        it.copy(
-                            title = finalTitle,
-                            status = DownloadStatus.COMPLETED,
-                            progress = 1f,
-                            etaSeconds = 0L,
-                            statusLine = "محفوظ في ${exported.displayPath}",
-                            outputPath = exported.displayPath,
-                            outputUri = exported.uriString,
-                            mimeType = exported.mimeType,
-                            fileSizeBytes = exported.sizeBytes
-                        )
-                    }
-                },
-                onFailure = { error ->
-                    val currentStatus = tasks.value.firstOrNull { it.id == taskId }?.status
-                    if (currentStatus != DownloadStatus.CANCELED) {
-                        val rawError = error.message ?: "حدث خطأ غير متوقع"
                         historyRepository.updateTask(taskId) {
                             it.copy(
-                                status = DownloadStatus.FAILED,
-                                statusLine = "فشل التحميل",
-                                errorMessage = engine.extractReadableError(rawError),
-                                fullErrorLog = rawError
+                                title = finalTitle,
+                                status = DownloadStatus.COMPLETED,
+                                progress = 1f,
+                                etaSeconds = 0L,
+                                statusLine = "محفوظ في ${exported.displayPath}",
+                                outputPath = exported.displayPath,
+                                outputUri = exported.uriString,
+                                mimeType = exported.mimeType,
+                                fileSizeBytes = exported.sizeBytes
                             )
                         }
+                    },
+                    onFailure = { error ->
+                        val currentStatus = tasks.value.firstOrNull { it.id == taskId }?.status
+                        if (currentStatus != DownloadStatus.CANCELED) {
+                            val rawError = error.message ?: "حدث خطأ غير متوقع"
+                            historyRepository.updateTask(taskId) {
+                                it.copy(
+                                    status = DownloadStatus.FAILED,
+                                    statusLine = "فشل التحميل",
+                                    errorMessage = engine.extractReadableError(rawError),
+                                    fullErrorLog = rawError
+                                )
+                            }
+                        }
                     }
-                }
-            )
+                )
+            }
         } catch (_: CancellationException) {
             historyRepository.updateTask(taskId) {
                 it.copy(

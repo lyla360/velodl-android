@@ -9,15 +9,34 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
@@ -30,6 +49,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -40,10 +60,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.velodl.app.data.DownloadStatus
@@ -250,9 +276,27 @@ private fun VeloDLRootScreen(
 
     // Exact 3-Tab Snaptube Bottom Navigation: Download (0) | Play (1) | Settings (2)
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var homeSubTab by rememberSaveable { mutableIntStateOf(0) }
+    var isBottomBarHidden by rememberSaveable { mutableStateOf(false) }
     var showWhatsAppSheet by remember { mutableStateOf(false) }
     var showVaultSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val isBrowsingPwa = selectedTab == 0 && (homeSubTab == 1 || activeStandalonePwa != null)
+    val showBottomNav = !isBrowsingPwa || !isBottomBarHidden
+
+    // Smart Android System Back button handling:
+    // From Downloads/Settings -> returns instantly to open YouTube/Instagram/Home without reload!
+    // From YouTube/Music/More (when WebView can't go back) -> returns to Search tab!
+    BackHandler(enabled = selectedTab != 0 || (activeStandalonePwa == null && homeSubTab != 0)) {
+        when {
+            selectedTab != 0 -> selectedTab = 0
+            activeStandalonePwa == null && homeSubTab != 0 -> {
+                homeSubTab = 0
+                isBottomBarHidden = false
+            }
+        }
+    }
 
     val activeCount = remember(tasks) {
         tasks.count {
@@ -279,49 +323,58 @@ private fun VeloDLRootScreen(
                     onTogglePlayPause = viewModel::toggleAudioPlayPause,
                     onClose = viewModel::stopAudioPlayer
                 )
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f)
+                AnimatedVisibility(
+                    visible = showBottomNav,
+                    enter = slideInVertically { it } + fadeIn(),
+                    exit = slideOutVertically { it } + fadeOut()
                 ) {
-                    val navColors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = VeloGold,
-                        selectedTextColor = MaterialTheme.colorScheme.onBackground,
-                        indicatorColor = Color.Transparent,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        colors = navColors,
-                        icon = { Icon(Icons.Rounded.Search, contentDescription = "تحميل") },
-                        label = { Text("تحميل") }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        colors = navColors,
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (activeCount > 0) {
-                                        Badge(containerColor = VeloGold, contentColor = Color(0xFF14120A)) {
-                                            Text(activeCount.toString())
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f)
+                    ) {
+                        val navColors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = VeloGold,
+                            selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                            indicatorColor = Color.Transparent,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 0,
+                            onClick = { selectedTab = 0 },
+                            colors = navColors,
+                            icon = { Icon(Icons.Rounded.Search, contentDescription = "تحميل") },
+                            label = { Text("تحميل") }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 1,
+                            onClick = { selectedTab = 1 },
+                            colors = navColors,
+                            icon = {
+                                BadgedBox(
+                                    badge = {
+                                        if (activeCount > 0) {
+                                            Badge(containerColor = VeloGold, contentColor = Color(0xFF14120A)) {
+                                                Text(activeCount.toString())
+                                            }
                                         }
                                     }
+                                ) {
+                                    Icon(AppIcons.VideoLibrary, contentDescription = "تشغيل")
                                 }
-                            ) {
-                                Icon(AppIcons.VideoLibrary, contentDescription = "تشغيل")
-                            }
-                        },
-                        label = { Text("تشغيل") }
-                    )
-                    NavigationBarItem(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
-                        colors = navColors,
-                        icon = { Icon(Icons.Rounded.Settings, contentDescription = "الإعدادات") },
-                        label = { Text("الإعدادات") }
-                    )
+                            },
+                            label = { Text("تشغيل") }
+                        )
+                        NavigationBarItem(
+                            selected = selectedTab == 2,
+                            onClick = { selectedTab = 2 },
+                            colors = navColors,
+                            icon = { Icon(Icons.Rounded.Settings, contentDescription = "الإعدادات") },
+                            label = { Text("الإعدادات") }
+                        )
+                    }
+                }
+                if (!showBottomNav) {
+                    Spacer(Modifier.navigationBarsPadding())
                 }
             }
         }
@@ -331,37 +384,109 @@ private fun VeloDLRootScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            when (selectedTab) {
-                0 -> HomeScreen(
-                    searchInput = searchInput,
-                    clipboardUrl = clipboardUrl,
-                    youtubeUrl = youtubeUrl,
-                    youtubeLoadTrigger = youtubeLoadTrigger,
-                    activeStandalonePwa = activeStandalonePwa,
-                    settings = settings,
-                    isUpdatingEngine = isUpdatingEngine,
-                    isConvertingAudio = isConvertingAudio,
-                    viewModel = viewModel,
-                    onPickVideoForMp3 = onPickVideoForMp3
-                )
-                1 -> DownloadsScreen(
-                    tasks = tasks,
-                    viewModel = viewModel
-                )
-                2 -> SettingsScreen(
-                    settings = settings,
-                    ytDlpVersion = ytDlpVersion,
-                    isUpdatingEngine = isUpdatingEngine,
-                    viewModel = viewModel,
-                    onToggleOverlay = onToggleOverlay,
-                    onOpenWhatsAppSaver = { showWhatsAppSheet = true },
-                    onOpenVault = {
-                        viewModel.refreshVaultFiles()
-                        showVaultSheet = true
-                    },
-                    onPickVideoForMp3 = onPickVideoForMp3,
-                    onOpenPlaylistPicker = { viewModel.openPlaylistPicker() }
-                )
+            // Keep HomeScreen & its WebView (YouTube / Instagram / TikTok) ALIVE when switching to Downloads or Settings!
+            HomeScreen(
+                selectedSubTab = homeSubTab,
+                onSelectedSubTabChange = { newSub ->
+                    homeSubTab = newSub
+                    if (newSub != 1 && activeStandalonePwa == null) {
+                        isBottomBarHidden = false
+                    }
+                },
+                searchInput = searchInput,
+                clipboardUrl = clipboardUrl,
+                youtubeUrl = youtubeUrl,
+                youtubeLoadTrigger = youtubeLoadTrigger,
+                activeStandalonePwa = activeStandalonePwa,
+                settings = settings,
+                isUpdatingEngine = isUpdatingEngine,
+                isConvertingAudio = isConvertingAudio,
+                viewModel = viewModel,
+                onPickVideoForMp3 = onPickVideoForMp3,
+                isActiveScreen = selectedTab == 0,
+                onBrowserScrollHideBars = { hide -> isBottomBarHidden = hide }
+            )
+
+            // Overlay Downloads / Settings cleanly on top so WebView state & scroll position stay intact!
+            if (selectedTab == 1) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    DownloadsScreen(
+                        tasks = tasks,
+                        viewModel = viewModel,
+                        onBack = { selectedTab = 0 }
+                    )
+                }
+            } else if (selectedTab == 2) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    SettingsScreen(
+                        settings = settings,
+                        ytDlpVersion = ytDlpVersion,
+                        isUpdatingEngine = isUpdatingEngine,
+                        viewModel = viewModel,
+                        onToggleOverlay = onToggleOverlay,
+                        onOpenWhatsAppSaver = { showWhatsAppSheet = true },
+                        onOpenVault = {
+                            viewModel.refreshVaultFiles()
+                            showVaultSheet = true
+                        },
+                        onPickVideoForMp3 = onPickVideoForMp3,
+                        onOpenPlaylistPicker = { viewModel.openPlaylistPicker() },
+                        onBack = { selectedTab = 0 }
+                    )
+                }
+            }
+
+            // Sleek floating bottom handle to hide/show the app bottom navigation bar anytime while browsing PWAs!
+            if (isBrowsingPwa) {
+                Surface(
+                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+                    color = Color(0xCC16161B),
+                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures { _, dragAmount ->
+                                if (dragAmount < -10f) isBottomBarHidden = false
+                                else if (dragAmount > 10f) isBottomBarHidden = true
+                            }
+                        }
+                        .clickable { isBottomBarHidden = !isBottomBarHidden }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 1.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isBottomBarHidden) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "إظهار/إخفاء القائمة السفلية",
+                            tint = VeloGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        if (isBottomBarHidden && activeCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(VeloGold),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = activeCount.toString(),
+                                    color = Color(0xFF14120A),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

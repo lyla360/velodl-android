@@ -18,6 +18,11 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 
+data class PlaylistFetchResult(
+    val title: String,
+    val entries: List<PlaylistEntry>
+)
+
 class YtDlpEngine(private val context: Context) {
 
     @Volatile
@@ -166,20 +171,27 @@ class YtDlpEngine(private val context: Context) {
         cookiesContent: String,
         autoSyncBrowserCookies: Boolean = true,
         youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO
-    ): Result<List<PlaylistEntry>> = withContext(Dispatchers.IO) {
+    ): Result<PlaylistFetchResult> = withContext(Dispatchers.IO) {
         runCatching {
             ensureInitialized()
             val mergedCookies = BrowserCookieBridge.buildMergedCookies(url, cookiesContent, autoSyncBrowserCookies)
             val request = YoutubeDLRequest(url.trim()).apply {
                 addOption("--flat-playlist")
                 addOption("--dump-single-json")
+                addOption("--playlist-end", "100")
                 addOption("--no-warnings")
+                addOption("--no-check-certificates")
                 addOption("--socket-timeout", "15")
                 applyYouTubeClient(this, youtubeClient)
                 applyCookies(this, mergedCookies)
             }
             val response = YoutubeDL.getInstance().execute(request)
-            val root = JSONObject(response.out.trim())
+            val jsonLine = response.out.lineSequence()
+                .map { it.trim() }
+                .lastOrNull { it.startsWith("{") && it.endsWith("}") }
+                ?: response.out.trim()
+            val root = JSONObject(jsonLine)
+            val playlistTitle = root.optString("title", "").ifBlank { "قائمة تشغيل" }
             val entriesArray = root.optJSONArray("entries")
             val result = mutableListOf<PlaylistEntry>()
             if (entriesArray != null) {
@@ -187,10 +199,15 @@ class YtDlpEngine(private val context: Context) {
                     val obj = entriesArray.optJSONObject(i) ?: continue
                     val id = obj.optString("id", "item_$i")
                     val title = obj.optString("title", "فيديو #${i + 1}").ifBlank { "فيديو #${i + 1}" }
+                    if (title.equals("[Deleted video]", ignoreCase = true) ||
+                        title.equals("[Private video]", ignoreCase = true)
+                    ) {
+                        continue
+                    }
                     val rawUrl = obj.optString("url", "")
                     val entryUrl = when {
                         rawUrl.startsWith("http", ignoreCase = true) -> rawUrl
-                        id.isNotBlank() -> "https://www.youtube.com/watch?v=$id"
+                        id.isNotBlank() && id != "item_$i" -> "https://www.youtube.com/watch?v=$id"
                         else -> continue
                     }
                     val duration = obj.optDouble("duration", 0.0).toLong().coerceAtLeast(0L)
@@ -208,7 +225,7 @@ class YtDlpEngine(private val context: Context) {
             if (result.isEmpty()) {
                 throw IllegalStateException("لم يتم العثور على عناصر داخل قائمة التشغيل")
             }
-            result
+            PlaylistFetchResult(title = playlistTitle, entries = result)
         }
     }
 
@@ -453,5 +470,10 @@ class YtDlpEngine(private val context: Context) {
     companion object {
         private const val TAG = "YtDlpEngine"
         private const val PATH_MARKER = "VELODL_FILEPATH:"
+
+        fun isPlaylistUrl(url: String): Boolean {
+            val lower = url.lowercase()
+            return lower.contains("list=") || lower.contains("/playlist")
+        }
     }
 }

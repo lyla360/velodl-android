@@ -27,6 +27,7 @@ import com.velodl.app.engine.FastPreviewFetcher
 import com.velodl.app.engine.LocalAudioConverter
 import com.velodl.app.engine.VaultManager
 import com.velodl.app.engine.WhatsAppStatusManager
+import com.velodl.app.engine.YtDlpEngine
 import com.velodl.app.service.FloatingOverlayService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -65,8 +66,12 @@ data class DownloadSheetState(
 data class PlaylistPickerState(
     val isOpen: Boolean = false,
     val urlInput: String = "",
+    val playlistTitle: String = "",
     val isLoading: Boolean = false,
     val entries: List<PlaylistEntry> = emptyList(),
+    val selectedQuality: QualityPreset = QualityPreset.HD_720,
+    val selectedAudioContainer: AudioContainer = AudioContainer.MP3,
+    val selectedAudioBitrate: Int? = 128,
     val error: String? = null
 )
 
@@ -256,7 +261,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val extracted = urlRegex.find(rawText)?.value ?: rawText.trim()
         if (extracted.isNotBlank()) {
             _searchInput.value = extracted
-            openDownloadSheet(extracted)
+            if (extracted.contains("/playlist", ignoreCase = true)) {
+                openPlaylistPicker(extracted)
+            } else {
+                openDownloadSheet(extracted)
+            }
         }
     }
 
@@ -274,6 +283,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lower == "https://www.tiktok.com/following"
         ) {
             emitMessage("شغّل الفيديو أولاً أو اضغط «مشاركة ← نسخ الرابط» لالتقاط رابط الفيديو المحدد")
+            return
+        }
+
+        val isPurePlaylist = cleanUrl.contains("/playlist", ignoreCase = true)
+        if (isPurePlaylist) {
+            openPlaylistPicker(cleanUrl)
             return
         }
 
@@ -297,7 +312,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             embedMetadata = currentSettings.embedMetadata,
             embedThumbnail = currentSettings.embedThumbnail,
             useSponsorBlock = currentSettings.useSponsorBlock,
-            downloadPlaylist = cleanUrl.contains("list=", ignoreCase = true)
+            downloadPlaylist = false
         )
 
         if (cached != null) return
@@ -431,13 +446,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitMessage("بدأ تحميل الفيديو في الخلفية (${preset.shortLabel})")
     }
 
+    fun openPlaylistFromSheet() {
+        val url = _sheetState.value.url
+        dismissDownloadSheet()
+        if (url.isNotBlank()) {
+            openPlaylistPicker(url)
+        }
+    }
+
     // Playlist Item Picker
     fun openPlaylistPicker(initialUrl: String = "") {
+        val s = settings.value
         _playlistState.value = PlaylistPickerState(
             isOpen = true,
             urlInput = initialUrl,
+            playlistTitle = "",
             isLoading = false,
             entries = emptyList(),
+            selectedQuality = s.defaultQuality,
+            selectedAudioContainer = s.defaultAudioContainer,
+            selectedAudioBitrate = 128,
             error = null
         )
         if (initialUrl.isNotBlank()) {
@@ -451,6 +479,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onPlaylistUrlChange(v: String) = _playlistState.update { it.copy(urlInput = v, error = null) }
 
+    fun setPlaylistQuality(q: QualityPreset) = _playlistState.update { it.copy(selectedQuality = q) }
+
+    fun setPlaylistAudioOption(container: AudioContainer, bitrateKbps: Int?) = _playlistState.update {
+        it.copy(selectedAudioContainer = container, selectedAudioBitrate = bitrateKbps)
+    }
+
+    fun selectAllPlaylistItems(selectAll: Boolean) {
+        _playlistState.update { st ->
+            st.copy(entries = st.entries.map { it.copy(selected = selectAll) })
+        }
+    }
+
     fun loadPlaylistEntries(url: String = _playlistState.value.urlInput) {
         if (url.isBlank()) return
         viewModelScope.launch {
@@ -463,8 +503,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 youtubeClient = s.youtubeClient
             )
             res.fold(
-                onSuccess = { list ->
-                    _playlistState.update { it.copy(isLoading = false, entries = list) }
+                onSuccess = { fetched ->
+                    _playlistState.update {
+                        it.copy(
+                            isLoading = false,
+                            playlistTitle = fetched.title,
+                            entries = fetched.entries
+                        )
+                    }
                 },
                 onFailure = { err ->
                     _playlistState.update {
@@ -486,19 +532,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadSelectedPlaylist(audioOnly: Boolean) {
-        val selected = _playlistState.value.entries.filter { it.selected }
+        val st = _playlistState.value
+        val selected = st.entries.filter { it.selected }
         if (selected.isEmpty()) {
             emitMessage("اختر فيديو واحداً على الأقل")
             return
         }
         val s = settings.value
+        val plLabel = st.playlistTitle.ifBlank { "Playlist" }
         selected.forEach { entry ->
             val cfg = DownloadConfig(
                 url = entry.url,
                 mediaType = if (audioOnly) MediaType.AUDIO else MediaType.VIDEO,
                 videoContainer = s.defaultVideoContainer,
-                audioContainer = s.defaultAudioContainer,
-                qualityPreset = s.defaultQuality,
+                audioContainer = st.selectedAudioContainer,
+                audioBitrateKbps = if (audioOnly) st.selectedAudioBitrate else null,
+                qualityPreset = st.selectedQuality,
                 embedMetadata = s.embedMetadata,
                 embedThumbnail = s.embedThumbnail,
                 useSponsorBlock = s.useSponsorBlock,
@@ -507,11 +556,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             downloadManager.enqueueDownload(
                 cfg,
-                MediaPreview(entry.url, entry.title, "Playlist", entry.durationSeconds, null)
+                MediaPreview(entry.url, entry.title, plLabel, entry.durationSeconds, null)
             )
         }
         dismissPlaylistPicker()
-        emitMessage("تمت إضافة ${selected.size} عناصر إلى طابور التحميل بالخلفية")
+        emitMessage("تمت إضافة ${selected.size} عناصر إلى طابور التحميل (2 في نفس الوقت)")
     }
 
     // Local Video -> MP3 FFmpeg Converter

@@ -53,6 +53,7 @@ import coil.compose.AsyncImage
 import com.velodl.app.data.AudioContainer
 import com.velodl.app.data.QualityPreset
 import com.velodl.app.data.VideoContainer
+import com.velodl.app.engine.YtDlpEngine
 import com.velodl.app.ui.state.DownloadSheetState
 import com.velodl.app.ui.state.MainViewModel
 import com.velodl.app.ui.theme.VeloGold
@@ -165,6 +166,38 @@ fun SnaptubeDownloadSheet(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(10.dp)
                     )
+                }
+            }
+
+            // Playlist Detection Banner (1-tap jump to Playlist Picker!)
+            if (YtDlpEngine.isPlaylistUrl(state.url)) {
+                Surface(
+                    onClick = { viewModel.openPlaylistFromSheet() },
+                    shape = RoundedCornerShape(16.dp),
+                    color = VeloGold.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(AppIcons.Playlist, contentDescription = null, tint = VeloGold, modifier = Modifier.size(22.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "هذا الرابط يحتوي على قائمة تشغيل (Playlist)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = VeloGold
+                            )
+                            Text(
+                                text = "اضغط هنا لاختيار الفيديوهات وتحميلها دفعة واحدة بالجودة المناسبة",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
 

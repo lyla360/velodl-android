@@ -29,10 +29,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -81,6 +83,8 @@ import com.velodl.app.ui.theme.VeloGoldOn
 
 @Composable
 fun HomeScreen(
+    selectedSubTab: Int,
+    onSelectedSubTabChange: (Int) -> Unit,
     searchInput: String,
     clipboardUrl: String?,
     youtubeUrl: String,
@@ -91,10 +95,10 @@ fun HomeScreen(
     isConvertingAudio: Boolean,
     viewModel: MainViewModel,
     onPickVideoForMp3: () -> Unit,
+    isActiveScreen: Boolean = true,
+    onBrowserScrollHideBars: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    // Sub-tabs matching Snaptube exact top navigation: Search | YouTube | Music | More
-    var selectedSubTab by rememberSaveable { mutableIntStateOf(0) }
     var isTopBarHidden by rememberSaveable { mutableStateOf(false) }
     var showAddPwaDialog by remember { mutableStateOf(false) }
 
@@ -105,6 +109,8 @@ fun HomeScreen(
             appTitle = activeStandalonePwa.name,
             adBlockEnabled = settings.adBlockEnabled,
             themeMode = settings.themeMode,
+            isActiveScreen = isActiveScreen,
+            onScrollHideTopBar = onBrowserScrollHideBars,
             onDownloadClick = { url, title -> viewModel.openDownloadSheet(url, title) },
             onCloseApp = viewModel::closeStandalonePwa,
             modifier = modifier
@@ -148,8 +154,11 @@ fun HomeScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable {
-                                    selectedSubTab = index
-                                    if (index != 1) isTopBarHidden = false
+                                    onSelectedSubTabChange(index)
+                                    if (index != 1) {
+                                        isTopBarHidden = false
+                                        onBrowserScrollHideBars(false)
+                                    }
                                 }
                                 .padding(horizontal = 4.dp, vertical = 4.dp)
                         ) {
@@ -179,49 +188,93 @@ fun HomeScreen(
                     clipboardUrl = clipboardUrl,
                     isUpdatingEngine = isUpdatingEngine,
                     viewModel = viewModel,
-                    onOpenYouTubeTab = { selectedSubTab = 1 },
+                    onOpenYouTubeTab = { onSelectedSubTabChange(1) },
                     modifier = Modifier.weight(1f)
                 )
 
-                // Standalone Embedded YouTube PWA App (zero browser chrome + swipe/tap top-bar handle!)
-                1 -> Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    PwaWebAppView(
-                        initialUrl = youtubeUrl,
-                        loadTrigger = youtubeLoadTrigger,
-                        appTitle = null,
-                        adBlockEnabled = settings.adBlockEnabled,
-                        themeMode = settings.themeMode,
-                        onUrlChanged = viewModel::onYouTubeUrlChanged,
-                        onScrollHideTopBar = { hide -> isTopBarHidden = hide },
-                        onDownloadClick = { url, title -> viewModel.openDownloadSheet(url, title) },
-                        modifier = Modifier.fillMaxSize()
-                    )
-
-                    // Sleek tiny pull/tap handle at top-center to show or hide top sub-tabs anytime
-                    Surface(
-                        shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
-                        color = Color(0xBB16161B),
-                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .pointerInput(Unit) {
+                // Standalone Embedded YouTube PWA App (zero browser chrome + compact Back/Toggle/Refresh pill!)
+                1 -> PwaWebAppView(
+                    initialUrl = youtubeUrl,
+                    loadTrigger = youtubeLoadTrigger,
+                    appTitle = null,
+                    adBlockEnabled = settings.adBlockEnabled,
+                    themeMode = settings.themeMode,
+                    fabBottomPaddingDp = 66,
+                    isActiveScreen = isActiveScreen,
+                    onUrlChanged = viewModel::onYouTubeUrlChanged,
+                    onScrollHideTopBar = { hide ->
+                        isTopBarHidden = hide
+                        onBrowserScrollHideBars(hide)
+                    },
+                    onDownloadClick = { url, title -> viewModel.openDownloadSheet(url, title) },
+                    topCenterControls = { canGoBack, onGoBack, onReload ->
+                        Surface(
+                            shape = RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp),
+                            color = Color(0xCC16161B),
+                            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier.pointerInput(Unit) {
                                 detectVerticalDragGestures { _, dragAmount ->
-                                    if (dragAmount > 10f) isTopBarHidden = false
-                                    else if (dragAmount < -10f) isTopBarHidden = true
+                                    if (dragAmount > 10f) {
+                                        isTopBarHidden = false
+                                        onBrowserScrollHideBars(false)
+                                    } else if (dragAmount < -10f) {
+                                        isTopBarHidden = true
+                                        onBrowserScrollHideBars(true)
+                                    }
                                 }
                             }
-                            .clickable { isTopBarHidden = !isTopBarHidden }
-                    ) {
-                        Icon(
-                            imageVector = if (isTopBarHidden) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
-                            contentDescription = "إظهار/إخفاء الشريط العلوي",
-                            tint = VeloGold,
-                            modifier = Modifier
-                                .padding(horizontal = 14.dp, vertical = 1.dp)
-                                .size(18.dp)
-                        )
-                    }
-                }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        if (canGoBack) onGoBack() else onSelectedSubTabChange(0)
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "العودة",
+                                        tint = VeloGold,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val nextHidden = !isTopBarHidden
+                                        isTopBarHidden = nextHidden
+                                        onBrowserScrollHideBars(nextHidden)
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isTopBarHidden) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowUp,
+                                        contentDescription = "إظهار/إخفاء الأشرطة",
+                                        tint = VeloGold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onReload,
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "تحديث",
+                                        tint = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
 
                 2 -> MusicHubView(
                     isConvertingAudio = isConvertingAudio,
@@ -234,7 +287,7 @@ fun HomeScreen(
                     customPwas = settings.customPwaApps,
                     onLaunchPwa = { pwa ->
                         if (pwa.id == "yt") {
-                            selectedSubTab = 1
+                            onSelectedSubTabChange(1)
                         } else {
                             viewModel.launchStandalonePwa(pwa)
                         }

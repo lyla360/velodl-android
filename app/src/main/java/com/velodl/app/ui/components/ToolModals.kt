@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +26,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -38,6 +40,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -47,6 +50,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +71,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.velodl.app.VideoPlayerActivity
+import com.velodl.app.data.AudioContainer
+import com.velodl.app.data.QualityPreset
 import com.velodl.app.data.StatusMediaItem
 import com.velodl.app.data.VaultFileItem
 import com.velodl.app.engine.AudioPlayerState
@@ -140,11 +146,96 @@ fun PlaylistPickerSheet(
                 Text(state.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
 
+            if (state.isLoading && state.entries.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 18.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = VeloGold)
+                    Spacer(Modifier.width(10.dp))
+                    Text("جاري جلب قائمة الفيديوهات...", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+
             if (state.entries.isNotEmpty()) {
+                // Playlist title + count + Select All / Deselect All
+                val allSelected = selectedCount == state.entries.size
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (state.playlistTitle.isNotBlank()) {
+                            Text(
+                                text = state.playlistTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = "${state.entries.size} فيديو • المحدد: $selectedCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VeloGold
+                        )
+                    }
+                    TextButton(onClick = { viewModel.selectAllPlaylistItems(!allSelected) }) {
+                        Text(
+                            text = if (allSelected) "إلغاء الكل" else "تحديد الكل",
+                            color = VeloGold,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                // Video Quality Selector Chips
+                val qualityOptions = listOf(
+                    QualityPreset.LOW_360,
+                    QualityPreset.SD_480,
+                    QualityPreset.HD_720,
+                    QualityPreset.FHD_1080
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "الجودة:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                    qualityOptions.forEach { preset ->
+                        FilterChip(
+                            selected = state.selectedQuality == preset,
+                            onClick = { viewModel.setPlaylistQuality(preset) },
+                            label = { Text(preset.shortLabel, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                    FilterChip(
+                        selected = state.selectedAudioBitrate == 128 && state.selectedAudioContainer == AudioContainer.MP3,
+                        onClick = { viewModel.setPlaylistAudioOption(AudioContainer.MP3, 128) },
+                        label = { Text("MP3 128K", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    FilterChip(
+                        selected = state.selectedAudioBitrate == 320 && state.selectedAudioContainer == AudioContainer.MP3,
+                        onClick = { viewModel.setPlaylistAudioOption(AudioContainer.MP3, 320) },
+                        label = { Text("MP3 320K", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 310.dp),
+                        .heightIn(max = 260.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     itemsIndexed(state.entries) { idx, entry ->
@@ -165,7 +256,7 @@ fun PlaylistPickerSheet(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = entry.title,
+                                        text = "${idx + 1}. ${entry.title}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -197,7 +288,7 @@ fun PlaylistPickerSheet(
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = VeloGold, contentColor = VeloGoldOn)
                     ) {
-                        Text("تحميل فيديو ($selectedCount)", fontWeight = FontWeight.Bold)
+                        Text("فيديو ${state.selectedQuality.shortLabel} ($selectedCount)", fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                     FilledTonalButton(
                         onClick = {
@@ -208,7 +299,8 @@ fun PlaylistPickerSheet(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text("تحميل صوت ($selectedCount)")
+                        val audioLabel = state.selectedAudioBitrate?.let { "${state.selectedAudioContainer.label} ${it}K" } ?: state.selectedAudioContainer.label
+                        Text("$audioLabel ($selectedCount)", maxLines = 1)
                     }
                 }
             }

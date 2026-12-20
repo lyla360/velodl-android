@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.FloatingActionButton
@@ -72,10 +73,13 @@ fun PwaWebAppView(
     appTitle: String? = null,
     adBlockEnabled: Boolean = true,
     themeMode: ThemeMode = ThemeMode.DARK,
+    fabBottomPaddingDp: Int = 16,
+    isActiveScreen: Boolean = true,
     onUrlChanged: (String) -> Unit = {},
     onScrollHideTopBar: (Boolean) -> Unit = {},
     onDownloadClick: (url: String, liveTitle: String?) -> Unit,
     onCloseApp: (() -> Unit)? = null,
+    topCenterControls: (@Composable (canGoBack: Boolean, onGoBack: () -> Unit, onReload: () -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val forceDark = when (themeMode) {
@@ -102,7 +106,7 @@ fun PwaWebAppView(
         }
     }
 
-    BackHandler(enabled = fullscreenView != null || canGoBack || onCloseApp != null) {
+    BackHandler(enabled = isActiveScreen && (fullscreenView != null || canGoBack || onCloseApp != null)) {
         when {
             fullscreenView != null -> {
                 fullscreenCallback?.onCustomViewHidden()
@@ -292,7 +296,7 @@ fun PwaWebAppView(
             )
         }
 
-        // Minimalist floating PWA exit chip ONLY when opened from "More"
+        // Minimalist floating PWA exit chip with Back + Refresh + Close (for standalone PWAs like Instagram/TikTok)
         if (onCloseApp != null && !appTitle.isNullOrBlank()) {
             Surface(
                 shape = RoundedCornerShape(999.dp),
@@ -305,13 +309,31 @@ fun PwaWebAppView(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
+                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
                 ) {
+                    IconButton(
+                        onClick = {
+                            if (webViewRef?.canGoBack() == true) {
+                                webViewRef?.goBack()
+                            } else {
+                                onCloseApp()
+                            }
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "العودة",
+                            tint = if (canGoBack) VeloGold else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                     Text(
                         text = appTitle,
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     )
                     IconButton(
                         onClick = { webViewRef?.reload() },
@@ -336,6 +358,17 @@ fun PwaWebAppView(
                         )
                     }
                 }
+            }
+        }
+
+        // Optional top-center compact controls slot (used by YouTube tab: Back | Toggle Bar | Refresh)
+        if (topCenterControls != null && fullscreenView == null) {
+            Box(modifier = Modifier.align(Alignment.TopCenter)) {
+                topCenterControls(
+                    canGoBack,
+                    { webViewRef?.goBack() },
+                    { webViewRef?.reload() }
+                )
             }
         }
 
@@ -461,8 +494,8 @@ fun PwaWebAppView(
                 elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(16.dp)
-                    .size(52.dp)
+                    .padding(end = 14.dp, bottom = fabBottomPaddingDp.dp)
+                    .size(48.dp)
             ) {
                 Icon(
                     imageVector = AppIcons.Download,
