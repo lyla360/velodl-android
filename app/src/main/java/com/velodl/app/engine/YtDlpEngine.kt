@@ -12,7 +12,9 @@ import com.velodl.app.data.YouTubeClientMode
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -282,9 +284,98 @@ class YtDlpEngine(private val context: Context) {
 
             Result.success(exported)
         } catch (e: Throwable) {
+            // Smart YouTube subtitle 429 fallback: never fail the entire video just because YouTube rate-limited subtitles!
+            val msg = e.message.orEmpty()
+            val isSubtitleError = e !is CancellationException && config.downloadSubtitles && (
+                msg.contains("Unable to download video subtitles", ignoreCase = true) ||
+                    (msg.contains("subtitles", ignoreCase = true) && msg.contains("429", ignoreCase = true)) ||
+                    msg.contains("Could not download subtitle", ignoreCase = true)
+                )
+            if (isSubtitleError) {
+                ensureActive() // user cancelled / Wi-Fi paused while yt-dlp was blocked: don't retry
+                runCatching { stagingDir.listFiles()?.forEach { f -> if (f.extension.lowercase() in setOf("srt", "vtt", "ass", "ttml")) f.delete() } }
+                onProgress(5f, -1L, "حظر YouTube مؤقت للترجمة (429) — جاري المحاولة بالترجمات اليدوية فقط...")
+                val manualOnlyResult = tryExecuteOnce(
+                    processId = processId,
+                    config = config,
+                    cookiesContent = cookiesContent,
+                    autoSyncBrowserCookies = autoSyncBrowserCookies,
+                    stagingDir = stagingDir,
+                    includeAutoSubs = false,
+                    includeSubtitles = true,
+                    onProgress = onProgress
+                )
+                if (manualOnlyResult.isSuccess) return@withContext manualOnlyResult
+
+                ensureActive()
+                onProgress(5f, -1L, "YouTube يقيّد الترجمات الآن (429) — جاري تحميل الفيديو بدون ترجمة...")
+                val videoOnlyResult = tryExecuteOnce(
+                    processId = processId,
+                    config = config,
+                    cookiesContent = cookiesContent,
+                    autoSyncBrowserCookies = autoSyncBrowserCookies,
+                    stagingDir = stagingDir,
+                    includeAutoSubs = false,
+                    includeSubtitles = false,
+                    onProgress = onProgress
+                )
+                if (videoOnlyResult.isSuccess) {
+                    val exp = videoOnlyResult.getOrThrow()
+                    return@withContext Result.success(
+                        exp.copy(displayPath = "${exp.displayPath} (بدون ترجمة — تقييد YouTube 429)")
+                    )
+                }
+            }
             Result.failure(e)
         } finally {
             runCatching { stagingDir.deleteRecursively() }
+        }
+    }
+
+    private fun tryExecuteOnce(
+        processId: String,
+        config: DownloadConfig,
+        cookiesContent: String,
+        autoSyncBrowserCookies: Boolean,
+        stagingDir: File,
+        includeSubtitles: Boolean,
+        includeAutoSubs: Boolean,
+        onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
+    ): Result<ExportedMedia> {
+        return try {
+            val mergedCookies = BrowserCookieBridge.buildMergedCookies(
+                config.url,
+                cookiesContent,
+                autoSyncBrowserCookies
+            )
+            val request = buildDownloadRequest(
+                config = config,
+                stagingDir = stagingDir,
+                cookiesContent = mergedCookies,
+                includeSubtitles = includeSubtitles,
+                includeAutoSubs = includeAutoSubs
+            )
+            var reportedPath: String? = null
+            val response = YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                val cleanLine = line.trim()
+                if (cleanLine.startsWith(PATH_MARKER)) {
+                    reportedPath = cleanLine.removePrefix(PATH_MARKER).trim()
+                }
+                onProgress(progress, etaInSeconds, cleanLine)
+            }
+            if (reportedPath == null) {
+                response.out
+                    .lineSequence()
+                    .map { it.trim() }
+                    .lastOrNull { it.startsWith(PATH_MARKER) }
+                    ?.let { reportedPath = it.removePrefix(PATH_MARKER).trim() }
+            }
+            onProgress(100f, 0L, "جاري حفظ الملف في Downloads/VeloDL...")
+            val exported = MediaExporter.exportFromStaging(context, stagingDir, reportedPath)
+                ?: throw IllegalStateException("اكتمل التنفيذ ولكن لم يتم العثور على ملف وسائط ناتج.")
+            Result.success(exported)
+        } catch (t: Throwable) {
+            Result.failure(t)
         }
     }
 
@@ -304,6 +395,8 @@ class YtDlpEngine(private val context: Context) {
                 ?: lines.last()
         }
         return when {
+            candidate.contains("Unable to download video subtitles", ignoreCase = true) ->
+                "قيّد YouTube تحميل الترجمة مؤقتاً (HTTP 429) — جرّب إيقاف الترجمة التلقائية أو اختيار لغة واحدة."
             candidate.contains("Sign in to confirm", ignoreCase = true) ->
                 "يطلب يوتيوب التحقق — سجّل الدخول في تبويب YouTube المدمج (تُزامَن الكوكيز تلقائياً) أو أضف Cookies من الإعدادات."
             candidate.contains("HTTP Error 403", ignoreCase = true) ->
@@ -314,10 +407,26 @@ class YtDlpEngine(private val context: Context) {
         }
     }
 
+    private fun normalizeSubtitleLangs(raw: String): String {
+        // Avoid wildcard "ar.*" which matches auto-translated tracks like "ar-en" and triggers YouTube HTTP 429!
+        val clean = raw.trim().ifBlank { "ar,en" }
+        if (clean.equals("all", ignoreCase = true)) return "all"
+        return clean
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .map { it.removeSuffix(".*") }
+            .distinct()
+            .joinToString(",")
+            .ifBlank { "ar,en" }
+    }
+
     private fun buildDownloadRequest(
         config: DownloadConfig,
         stagingDir: File,
-        cookiesContent: String
+        cookiesContent: String,
+        includeSubtitles: Boolean = config.downloadSubtitles,
+        includeAutoSubs: Boolean = true
     ): YoutubeDLRequest {
         val request = YoutubeDLRequest(config.url.trim())
 
@@ -394,11 +503,17 @@ class YtDlpEngine(private val context: Context) {
             request.addOption("--embed-thumbnail")
             request.addOption("--convert-thumbnails", "jpg")
         }
-        if (config.downloadSubtitles) {
-            val langs = config.subtitleLangs.trim().ifBlank { "ar.*,en.*" }
+        if (includeSubtitles) {
+            val langs = normalizeSubtitleLangs(config.subtitleLangs)
+            // yt-dlp: with --ignore-errors a failed subtitle download (e.g. HTTP 429)
+            // is downgraded to a WARNING and the video still downloads, instead of aborting.
+            request.addOption("--ignore-errors")
             request.addOption("--write-subs")
-            request.addOption("--write-auto-subs")
+            if (includeAutoSubs) {
+                request.addOption("--write-auto-subs")
+            }
             request.addOption("--sub-langs", langs)
+            request.addOption("--sleep-subtitles", "2")
             request.addOption("--sub-format", "srt/vtt/best")
             request.addOption("--convert-subs", "srt")
             if (config.mediaType == MediaType.VIDEO) {

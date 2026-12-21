@@ -253,20 +253,21 @@ fun SettingsScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("لغات الترجمة المفضّلة", style = MaterialTheme.typography.labelMedium)
                             val langPresets = listOf(
-                                "ar.*,en.*" to "عربي + إنجليزي",
-                                "ar.*" to "عربي فقط",
-                                "en.*" to "إنجليزي",
-                                "fr.*" to "فرنسي",
-                                "ar.*,en.*,fr.*" to "عربي + إنجليزي + فرنسي",
+                                "ar,en" to "عربي + إنجليزي",
+                                "ar" to "عربي فقط",
+                                "en" to "إنجليزي",
+                                "fr" to "فرنسي",
+                                "ar,en,fr" to "عربي + إنجليزي + فرنسي",
                                 "all" to "كل اللغات"
                             )
+                            val normalizedCurrent = settings.defaultSubtitleLangs.replace(".*", "")
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 langPresets.forEach { (code, label) ->
                                     FilterChip(
-                                        selected = settings.defaultSubtitleLangs == code,
+                                        selected = normalizedCurrent == code,
                                         onClick = { viewModel.updateDefaultSubtitleLangs(code) },
                                         label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                                     )

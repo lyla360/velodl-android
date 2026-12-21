@@ -65,7 +65,7 @@ class SettingsRepository(private val context: Context) {
             embedMetadata = prefs[Keys.EMBED_METADATA] ?: true,
             embedThumbnail = prefs[Keys.EMBED_THUMBNAIL] ?: true,
             defaultDownloadSubtitles = prefs[Keys.DOWNLOAD_SUBTITLES] ?: false,
-            defaultSubtitleLangs = prefs[Keys.SUBTITLE_LANGS]?.takeIf { it.isNotBlank() } ?: "ar.*,en.*",
+            defaultSubtitleLangs = prefs[Keys.SUBTITLE_LANGS]?.replace(".*", "")?.takeIf { it.isNotBlank() } ?: "ar,en",
             useSponsorBlock = prefs[Keys.SPONSOR_BLOCK] ?: false,
             autoUpdateYtDlp = prefs[Keys.AUTO_UPDATE_YTDLP] ?: true,
             adBlockEnabled = prefs[Keys.ADBLOCK] ?: true,
@@ -119,7 +119,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun updateDefaultSubtitleLangs(langs: String) {
-        context.dataStore.edit { it[Keys.SUBTITLE_LANGS] = langs.trim().ifBlank { "ar.*,en.*" } }
+        context.dataStore.edit { it[Keys.SUBTITLE_LANGS] = langs.replace(".*", "").trim().ifBlank { "ar,en" } }
     }
 
     suspend fun updateSponsorBlock(enabled: Boolean) {

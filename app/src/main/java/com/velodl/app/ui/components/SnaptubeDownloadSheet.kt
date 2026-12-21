@@ -433,12 +433,13 @@ fun SnaptubeDownloadSheet(
                             )
                             AnimatedVisibility(visible = state.downloadSubtitles) {
                                 val langPresets = listOf(
-                                    "ar.*,en.*" to "عربي+إنجليزي",
-                                    "ar.*" to "عربي",
-                                    "en.*" to "إنجليزي",
-                                    "fr.*" to "فرنسي",
+                                    "ar,en" to "عربي+إنجليزي",
+                                    "ar" to "عربي",
+                                    "en" to "إنجليزي",
+                                    "fr" to "فرنسي",
                                     "all" to "الكل"
                                 )
+                                val normalizedCurrent = state.subtitleLangs.replace(".*", "")
                                 FlowRow(
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -446,7 +447,7 @@ fun SnaptubeDownloadSheet(
                                 ) {
                                     langPresets.forEach { (code, label) ->
                                         FilterChip(
-                                            selected = state.subtitleLangs == code,
+                                            selected = normalizedCurrent == code,
                                             onClick = { viewModel.setSheetSubtitleLangs(code) },
                                             label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                                         )

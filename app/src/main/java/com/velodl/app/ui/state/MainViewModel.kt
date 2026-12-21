@@ -58,7 +58,7 @@ data class DownloadSheetState(
     val embedMetadata: Boolean = true,
     val embedThumbnail: Boolean = true,
     val downloadSubtitles: Boolean = false,
-    val subtitleLangs: String = "ar.*,en.*",
+    val subtitleLangs: String = "ar,en",
     val useSponsorBlock: Boolean = false,
     val downloadPlaylist: Boolean = false,
     val customArgs: String = ""
