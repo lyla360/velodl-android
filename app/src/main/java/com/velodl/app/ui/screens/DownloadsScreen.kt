@@ -47,7 +47,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +73,8 @@ import com.velodl.app.VideoPlayerActivity
 import com.velodl.app.data.DownloadStatus
 import com.velodl.app.data.DownloadTask
 import com.velodl.app.data.MediaType
+import com.velodl.app.engine.LocalLibrary
+import com.velodl.app.engine.LocalMediaItem
 import com.velodl.app.ui.components.AppIcons
 import com.velodl.app.ui.components.formatBytes
 import com.velodl.app.ui.components.formatEta
@@ -94,6 +100,55 @@ fun DownloadsScreen(
     val clipboard = LocalClipboardManager.current
     var selectedFilter by remember { mutableStateOf(FilesFilter.ALL) }
     var inspectedErrorTask by remember { mutableStateOf<DownloadTask?>(null) }
+
+    val localLibrary by viewModel.localLibrary.collectAsState()
+    val missingTaskIds by viewModel.missingTaskIds.collectAsState()
+    val isScanningLibrary by viewModel.isScanningLibrary.collectAsState()
+
+    fun playLocalItem(item: LocalMediaItem) {
+        if (item.isAudio) {
+            viewModel.playInMiniPlayer(item.uriString, null, item.name)
+        } else {
+            VideoPlayerActivity.launch(context, item.uriString, null, item.name)
+        }
+    }
+
+    // «الدخول إلى الملفات»: pick any video/audio file on the phone and play it.
+    val pickFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val item = LocalLibrary.describePickedFile(context, uri)
+            if (item != null) {
+                playLocalItem(item)
+            } else {
+                Toast.makeText(context, "تعذر قراءة هذا الملف", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Pick a folder once; the permission is kept, so its clips stay in the library.
+    val pickFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.setLibraryTreeUri(uri.toString())
+        }
+    }
+
+    LaunchedEffect(tasks.size) {
+        viewModel.refreshLocalLibrary()
+    }
 
     val filteredTasks = remember(tasks, selectedFilter) {
         when (selectedFilter) {
@@ -166,7 +221,41 @@ fun DownloadsScreen(
             }
         }
 
-        if (filteredTasks.isEmpty()) {
+        // Local files access: play from the phone / link a folder
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AssistChip(
+                onClick = { pickFileLauncher.launch(arrayOf("video/*", "audio/*")) },
+                label = { Text("الدخول إلى الملفات") },
+                leadingIcon = {
+                    Icon(AppIcons.Folder, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
+                }
+            )
+            AssistChip(
+                onClick = { pickFolderLauncher.launch(null) },
+                label = { Text("اختيار مجلد") },
+                leadingIcon = {
+                    Icon(AppIcons.VideoLibrary, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
+                }
+            )
+            IconButton(onClick = { viewModel.refreshLocalLibrary() }) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "تحديث المكتبة", tint = VeloGold)
+            }
+            if (isScanningLibrary) {
+                Text(
+                    text = "كنقرا المقاطع من الهاتف…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        if (filteredTasks.isEmpty() && localLibrary.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -190,7 +279,7 @@ fun DownloadsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "ابحث عن أي فيديو أو افتح YouTube المدمج لتحميل الفيديوهات والصوتيات في الخلفية",
+                        text = "حمّل من YouTube المدمج، أو اضغط «الدخول إلى الملفات» لتشغيل مقطع من هاتفك مباشرة",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -219,8 +308,29 @@ fun DownloadsScreen(
                             }
                         },
                         onShare = { shareMediaFile(context, task) },
-                        onInspectError = { inspectedErrorTask = task }
+                        onInspectError = { inspectedErrorTask = task },
+                        isMissing = task.id in missingTaskIds
                     )
+                }
+
+                if (localLibrary.isNotEmpty()) {
+                    item(key = "local-library-header") {
+                        Column(modifier = Modifier.padding(top = 10.dp)) {
+                            Text(
+                                text = "مقاطع من الهاتف",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "من مكان التحميل Downloads/VeloDL والمجلد المختار — كتقرا مباشرة من الهاتف",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    items(localLibrary, key = { "local-" + it.uriString }) { item ->
+                        LocalMediaCard(item = item, onPlay = { playLocalItem(item) })
+                    }
                 }
             }
         }
@@ -272,7 +382,8 @@ private fun DownloadTaskCard(
     onMoveToVault: () -> Unit,
     onOpen: () -> Unit,
     onShare: () -> Unit,
-    onInspectError: () -> Unit
+    onInspectError: () -> Unit,
+    isMissing: Boolean = false
 ) {
     val isActive = task.status == DownloadStatus.QUEUED ||
         task.status == DownloadStatus.FETCHING ||
@@ -418,6 +529,19 @@ private fun DownloadTaskCard(
                             modifier = Modifier.padding(10.dp)
                         )
                     }
+                } else if (isMissing && task.status == DownloadStatus.COMPLETED) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "الملف غير موجود في الهاتف — غالباً تحذف أو تنقل من Downloads/VeloDL. تقدر تعاود تحميلو أو تحذف هاد الإدخال.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                 } else if (task.status == DownloadStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
@@ -442,7 +566,7 @@ private fun DownloadTaskCard(
                 ) {
                     Text(
                         text = when (task.status) {
-                            DownloadStatus.COMPLETED -> "مكتمل"
+                            DownloadStatus.COMPLETED -> if (isMissing) "الملف غير موجود" else "مكتمل"
                             DownloadStatus.WAITING_WIFI -> "بانتظار Wi-Fi"
                             DownloadStatus.FAILED -> "فشل"
                             DownloadStatus.CANCELED -> "ملغي"
@@ -450,7 +574,7 @@ private fun DownloadTaskCard(
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = when (task.status) {
-                            DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.tertiary
+                            DownloadStatus.COMPLETED -> if (isMissing) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
                             DownloadStatus.WAITING_WIFI -> VeloGold
                             DownloadStatus.FAILED -> MaterialTheme.colorScheme.error
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -462,7 +586,15 @@ private fun DownloadTaskCard(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (task.status == DownloadStatus.COMPLETED &&
+                        if (isMissing && task.status == DownloadStatus.COMPLETED) {
+                            AssistChip(
+                                onClick = onRetry,
+                                label = { Text("إعادة التحميل") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
+                                }
+                            )
+                        } else if (task.status == DownloadStatus.COMPLETED &&
                             (!task.outputUri.isNullOrBlank() || !task.outputPath.isNullOrBlank())
                         ) {
                             AssistChip(
@@ -498,6 +630,65 @@ private fun DownloadTaskCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LocalMediaCard(item: LocalMediaItem, onPlay: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(13.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 82.dp, height = 54.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.background),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (item.isAudio) AppIcons.Music else AppIcons.Video,
+                    contentDescription = null,
+                    tint = VeloGold
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = listOf(
+                        if (item.sizeBytes > 0L) formatBytes(item.sizeBytes) else "",
+                        item.folderLabel
+                    ).filter { it.isNotBlank() }.joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            AssistChip(
+                onClick = onPlay,
+                label = { Text("تشغيل") },
+                leadingIcon = {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
+                }
+            )
         }
     }
 }

@@ -11,6 +11,7 @@ import com.velodl.app.VeloDLApp
 import com.velodl.app.data.AppSettings
 import com.velodl.app.data.AudioContainer
 import com.velodl.app.data.DownloadConfig
+import com.velodl.app.data.DownloadStatus
 import com.velodl.app.data.DownloadTask
 import com.velodl.app.data.MediaPreview
 import com.velodl.app.data.MediaType
@@ -25,6 +26,8 @@ import com.velodl.app.data.YouTubeClientMode
 import com.velodl.app.engine.AudioPlayerState
 import com.velodl.app.engine.FastPreviewFetcher
 import com.velodl.app.engine.LocalAudioConverter
+import com.velodl.app.engine.LocalLibrary
+import com.velodl.app.engine.LocalMediaItem
 import com.velodl.app.engine.VaultManager
 import com.velodl.app.engine.WhatsAppStatusManager
 import com.velodl.app.engine.YtDlpEngine
@@ -758,6 +761,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             emitMessage("تم إيقاف الفقاعة العائمة")
         }
         return true
+    }
+
+    // Local library: clips read back from the phone (Downloads/VeloDL + picked folder)
+    private val _localLibrary = MutableStateFlow<List<LocalMediaItem>>(emptyList())
+    val localLibrary: StateFlow<List<LocalMediaItem>> = _localLibrary.asStateFlow()
+
+    private val _isScanningLibrary = MutableStateFlow(false)
+    val isScanningLibrary: StateFlow<Boolean> = _isScanningLibrary.asStateFlow()
+
+    /** Completed entries whose file was deleted/moved on the phone. */
+    private val _missingTaskIds = MutableStateFlow<Set<String>>(emptySet())
+    val missingTaskIds: StateFlow<Set<String>> = _missingTaskIds.asStateFlow()
+
+    fun refreshLocalLibrary() {
+        if (_isScanningLibrary.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isScanningLibrary.value = true
+            try {
+                val fromDownloads = LocalLibrary.scanDownloadFolder(app)
+                val treeUri = settings.value.libraryTreeUri
+                val fromPicked = if (treeUri.isNotBlank()) {
+                    LocalLibrary.scanPickedFolder(app, treeUri)
+                } else {
+                    emptyList()
+                }
+                _localLibrary.value = (fromDownloads + fromPicked)
+                    .distinctBy { it.uriString }
+                    .sortedByDescending { it.modifiedAt }
+                refreshMissingFiles()
+            } finally {
+                _isScanningLibrary.value = false
+            }
+        }
+    }
+
+    /** Re-checks which completed entries still have their file on the phone. */
+    fun refreshMissingFiles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val missing = tasks.value
+                .filter { it.status == DownloadStatus.COMPLETED }
+                .filter { !LocalLibrary.taskFileExists(app, it) }
+                .map { it.id }
+                .toSet()
+            _missingTaskIds.value = missing
+        }
+    }
+
+    /** Saves the SAF folder the user picked (persistable permission already taken). */
+    fun setLibraryTreeUri(uri: String) {
+        viewModelScope.launch {
+            settingsRepo.updateLibraryTreeUri(uri)
+            emitMessage("تم ربط المجلد — غادي نقرا المقاطع منو مباشرة")
+            // settings flow may not have emitted yet; scan with the new folder now.
+            viewModelScope.launch(Dispatchers.IO) {
+                val fromDownloads = LocalLibrary.scanDownloadFolder(app)
+                val fromPicked = LocalLibrary.scanPickedFolder(app, uri)
+                _localLibrary.value = (fromDownloads + fromPicked)
+                    .distinctBy { it.uriString }
+                    .sortedByDescending { it.modifiedAt }
+            }
+        }
     }
 
     // Downloads & Engine management

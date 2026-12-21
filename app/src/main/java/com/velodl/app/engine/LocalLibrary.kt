@@ -1,0 +1,271 @@
+package com.velodl.app.engine
+
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import com.velodl.app.data.DownloadTask
+import java.io.File
+
+/**
+ * A media file that actually exists on the phone, discovered either in the
+ * app's own download folder (Downloads/VeloDL, via MediaStore) or in a folder
+ * the user granted through the Storage Access Framework.
+ */
+data class LocalMediaItem(
+    val uriString: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val modifiedAt: Long,
+    val durationMs: Long = 0L,
+    val folderLabel: String = ""
+) {
+    val isAudio: Boolean get() = mimeType.startsWith("audio/")
+}
+
+/**
+ * Local library: reads clips back from where they were downloaded on the
+ * phone, so playback does not depend on the download-history entry alone.
+ * If the user deletes a downloaded file, [taskFileExists] reports it and the
+ * UI can mark the entry as missing instead of failing to play it.
+ */
+object LocalLibrary {
+
+    private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "avi", "flv", "3gp", "ts", "m4v")
+    private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "opus", "ogg", "flac", "wav", "aac", "wma")
+    private val MEDIA_EXTENSIONS = VIDEO_EXTENSIONS + AUDIO_EXTENSIONS
+
+    /** All media currently present in Downloads/VeloDL (and its subfolders). */
+    fun scanDownloadFolder(context: Context): List<LocalMediaItem> {
+        val items = mutableListOf<LocalMediaItem>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            items += scanMediaStore(context)
+        }
+        if (items.isEmpty()) {
+            // Legacy devices (or MediaStore returned nothing): scan the folders directly.
+            @Suppress("DEPRECATION")
+            val publicDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "VeloDL"
+            )
+            items += scanDirectory(publicDir)
+            val appDir = File(
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
+                "VeloDL"
+            )
+            items += scanDirectory(appDir)
+        }
+        return items
+            .distinctBy { it.uriString }
+            .sortedByDescending { it.modifiedAt }
+    }
+
+    private fun scanMediaStore(context: Context): List<LocalMediaItem> {
+        val items = mutableListOf<LocalMediaItem>()
+        val collection = MediaStore.Files.getContentUri("external")
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.RELATIVE_PATH
+        )
+        runCatching {
+            context.contentResolver.query(
+                collection,
+                projection,
+                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                arrayOf("${Environment.DIRECTORY_DOWNLOADS}/VeloDL%"),
+                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val dateIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val pathIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(nameIdx) ?: continue
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    if (ext !in MEDIA_EXTENSIONS) continue
+                    val mime = (if (mimeIdx >= 0) cursor.getString(mimeIdx) else null)
+                        ?: mimeForExtension(ext)
+                    if (!mime.startsWith("video/") && !mime.startsWith("audio/")) continue
+                    val id = cursor.getLong(idIdx)
+                    val uri = Uri.withAppendedPath(collection, id.toString())
+                    items += LocalMediaItem(
+                        uriString = uri.toString(),
+                        name = name,
+                        mimeType = mime,
+                        sizeBytes = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L,
+                        modifiedAt = if (dateIdx >= 0) cursor.getLong(dateIdx) * 1000L else 0L,
+                        folderLabel = if (pathIdx >= 0) cursor.getString(pathIdx)?.trimEnd('/') ?: "" else ""
+                    )
+                }
+            }
+        }
+        return items
+    }
+
+    private fun scanDirectory(dir: File): List<LocalMediaItem> {
+        if (!dir.exists() || !dir.isDirectory) return emptyList()
+        return runCatching {
+            dir.walkTopDown()
+                .maxDepth(4)
+                .filter { it.isFile && it.length() > 0L && it.extension.lowercase() in MEDIA_EXTENSIONS }
+                .map { file ->
+                    LocalMediaItem(
+                        uriString = Uri.fromFile(file).toString(),
+                        name = file.name,
+                        mimeType = mimeForExtension(file.extension.lowercase()),
+                        sizeBytes = file.length(),
+                        modifiedAt = file.lastModified(),
+                        folderLabel = file.parentFile?.name ?: ""
+                    )
+                }
+                .toList()
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Media inside a user-picked folder (SAF tree). The caller must have taken
+     * a persistable read permission for [treeUriString] when it was picked.
+     */
+    fun scanPickedFolder(context: Context, treeUriString: String): List<LocalMediaItem> {
+        if (treeUriString.isBlank()) return emptyList()
+        val items = mutableListOf<LocalMediaItem>()
+        runCatching {
+            val treeUri = Uri.parse(treeUriString)
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            collectTreeChildren(context, treeUri, rootDocId, depth = 0, items)
+        }
+        return items.sortedByDescending { it.modifiedAt }
+    }
+
+    private fun collectTreeChildren(
+        context: Context,
+        treeUri: Uri,
+        parentDocId: String,
+        depth: Int,
+        out: MutableList<LocalMediaItem>
+    ) {
+        if (depth > 4 || out.size >= 500) return
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED
+        )
+        runCatching {
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val docId = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2) ?: ""
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        collectTreeChildren(context, treeUri, docId, depth + 1, out)
+                    } else {
+                        val ext = name.substringAfterLast('.', "").lowercase()
+                        val resolvedMime = mime.ifBlank { mimeForExtension(ext) }
+                        if (ext in MEDIA_EXTENSIONS &&
+                            (resolvedMime.startsWith("video/") || resolvedMime.startsWith("audio/"))
+                        ) {
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            out += LocalMediaItem(
+                                uriString = docUri.toString(),
+                                name = name,
+                                mimeType = resolvedMime,
+                                sizeBytes = if (cursor.isNull(3)) 0L else cursor.getLong(3),
+                                modifiedAt = if (cursor.isNull(4)) 0L else cursor.getLong(4),
+                                folderLabel = "مجلد مختار"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Describes a single file the user picked with "الدخول إلى الملفات". */
+    fun describePickedFile(context: Context, uri: Uri): LocalMediaItem? {
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "ملف من الهاتف"
+        var size = 0L
+        runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { name = it }
+                    if (!cursor.isNull(1)) size = cursor.getLong(1)
+                }
+            }
+        }
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val mime = context.contentResolver.getType(uri)?.takeIf { it.isNotBlank() }
+            ?: mimeForExtension(ext)
+        return LocalMediaItem(
+            uriString = uri.toString(),
+            name = name,
+            mimeType = mime,
+            sizeBytes = size,
+            modifiedAt = System.currentTimeMillis(),
+            folderLabel = "من ملفات الهاتف"
+        )
+    }
+
+    /**
+     * True when the file behind a completed download entry is still on the
+     * phone. False means the user deleted/moved it: the entry must be shown
+     * as «الملف غير موجود» instead of attempting playback.
+     */
+    fun taskFileExists(context: Context, task: DownloadTask): Boolean {
+        val uriString = task.outputUri
+        if (!uriString.isNullOrBlank()) {
+            val uri = runCatching { Uri.parse(uriString) }.getOrNull()
+            if (uri != null && uriExists(context, uri)) return true
+        }
+        val path = task.outputPath
+        if (!path.isNullOrBlank()) {
+            // outputPath may be a display path like Downloads/VeloDL/... on
+            // Android 10+; only a real filesystem path can be checked directly.
+            val file = File(path)
+            if (file.isAbsolute && file.exists() && file.length() > 0L) return true
+            if (!uriString.isNullOrBlank()) return false
+            // No URI and no real file: fall back to looking the name up in the
+            // download folder, so a still-present file is not marked missing.
+            val fileName = path.substringAfterLast('/')
+            if (fileName.isNotBlank()) {
+                return scanDownloadFolder(context).any { it.name == fileName }
+            }
+            return false
+        }
+        return !uriString.isNullOrBlank()
+    }
+
+    private fun uriExists(context: Context, uri: Uri): Boolean {
+        if (uri.scheme == "file") {
+            val file = uri.path?.let { File(it) }
+            return file != null && file.exists() && file.length() > 0L
+        }
+        return runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize != 0L } ?: false
+        }.getOrDefault(false)
+    }
+
+    private fun mimeForExtension(ext: String): String =
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
+            in VIDEO_EXTENSIONS -> "video/mp4"
+            in AUDIO_EXTENSIONS -> "audio/mpeg"
+            else -> "application/octet-stream"
+        }
+}
