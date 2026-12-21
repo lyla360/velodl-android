@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
+import java.util.UUID
 
 data class PlaylistFetchResult(
     val title: String,
@@ -85,7 +86,8 @@ class YtDlpEngine(private val context: Context) {
         youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO,
         processId: String? = null
     ): Result<MediaPreview> = withContext(Dispatchers.IO) {
-        runCatching {
+        var tempCookiesFile: File? = null
+        try {
             ensureInitialized()
             val mergedCookies = BrowserCookieBridge.buildMergedCookies(url, cookiesContent, autoSyncBrowserCookies)
             val request = YoutubeDLRequest(url.trim()).apply {
@@ -95,7 +97,7 @@ class YtDlpEngine(private val context: Context) {
                 addOption("--no-check-certificates")
                 addOption("--socket-timeout", "10")
                 applyYouTubeClient(this, youtubeClient)
-                applyCookies(this, mergedCookies)
+                tempCookiesFile = applyCookies(this, mergedCookies, context.cacheDir, "cookies_preview_${UUID.randomUUID()}.txt")
             }
             val response = YoutubeDL.getInstance().execute(request, processId)
             val jsonLine = response.out.lineSequence()
@@ -153,16 +155,22 @@ class YtDlpEngine(private val context: Context) {
                     .thenByDescending { it.fileSizeBytes }
             )
 
-            MediaPreview(
-                url = url.trim(),
-                title = root.optString("title", "").ifBlank { "فيديو بدون عنوان" },
-                uploader = root.optString("uploader", "").ifBlank { root.optString("channel", "") },
-                durationSeconds = root.optDouble("duration", 0.0).toLong().coerceAtLeast(0L),
-                thumbnailUrl = root.optString("thumbnail", "").ifBlank { null },
-                isPlaylist = url.contains("list=", ignoreCase = true) ||
-                    url.contains("/playlist", ignoreCase = true),
-                formats = formats
+            Result.success(
+                MediaPreview(
+                    url = url.trim(),
+                    title = root.optString("title", "").ifBlank { "فيديو بدون عنوان" },
+                    uploader = root.optString("uploader", "").ifBlank { root.optString("channel", "") },
+                    durationSeconds = root.optDouble("duration", 0.0).toLong().coerceAtLeast(0L),
+                    thumbnailUrl = root.optString("thumbnail", "").ifBlank { null },
+                    isPlaylist = url.contains("list=", ignoreCase = true) ||
+                        url.contains("/playlist", ignoreCase = true),
+                    formats = formats
+                )
             )
+        } catch (e: Throwable) {
+            Result.failure(e)
+        } finally {
+            runCatching { tempCookiesFile?.delete() }
         }
     }
 
@@ -172,7 +180,8 @@ class YtDlpEngine(private val context: Context) {
         autoSyncBrowserCookies: Boolean = true,
         youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO
     ): Result<PlaylistFetchResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        var tempCookiesFile: File? = null
+        try {
             ensureInitialized()
             val mergedCookies = BrowserCookieBridge.buildMergedCookies(url, cookiesContent, autoSyncBrowserCookies)
             val request = YoutubeDLRequest(url.trim()).apply {
@@ -183,7 +192,7 @@ class YtDlpEngine(private val context: Context) {
                 addOption("--no-check-certificates")
                 addOption("--socket-timeout", "15")
                 applyYouTubeClient(this, youtubeClient)
-                applyCookies(this, mergedCookies)
+                tempCookiesFile = applyCookies(this, mergedCookies, context.cacheDir, "cookies_playlist_${UUID.randomUUID()}.txt")
             }
             val response = YoutubeDL.getInstance().execute(request)
             val jsonLine = response.out.lineSequence()
@@ -225,7 +234,11 @@ class YtDlpEngine(private val context: Context) {
             if (result.isEmpty()) {
                 throw IllegalStateException("لم يتم العثور على عناصر داخل قائمة التشغيل")
             }
-            PlaylistFetchResult(title = playlistTitle, entries = result)
+            Result.success(PlaylistFetchResult(title = playlistTitle, entries = result))
+        } catch (e: Throwable) {
+            Result.failure(e)
+        } finally {
+            runCatching { tempCookiesFile?.delete() }
         }
     }
 
@@ -393,7 +406,7 @@ class YtDlpEngine(private val context: Context) {
             request.addOption("--sponsorblock-remove", "sponsor,selfpromo,interaction")
         }
 
-        applyCookies(request, cookiesContent)
+        applyCookies(request, cookiesContent, stagingDir, "cookies.txt")
 
         if (config.customArgs.isNotBlank()) {
             parseCustomArgs(config.customArgs).forEach { token ->
@@ -416,12 +429,18 @@ class YtDlpEngine(private val context: Context) {
         request.addOption("--extractor-args", "youtube:player_client=$client")
     }
 
-    private fun applyCookies(request: YoutubeDLRequest, cookiesContent: String) {
-        if (cookiesContent.isNotBlank()) {
-            val cookiesFile = File(context.cacheDir, "cookies.txt")
-            cookiesFile.writeText(cookiesContent)
-            request.addOption("--cookies", cookiesFile.absolutePath)
-        }
+    private fun applyCookies(
+        request: YoutubeDLRequest,
+        cookiesContent: String,
+        targetDir: File,
+        fileName: String
+    ): File? {
+        if (cookiesContent.isBlank()) return null
+        // Use an isolated cookies file per process to prevent race conditions during parallel downloads
+        val cookiesFile = File(targetDir, fileName)
+        cookiesFile.writeText(cookiesContent)
+        request.addOption("--cookies", cookiesFile.absolutePath)
+        return cookiesFile
     }
 
     private fun parseCustomArgs(raw: String): List<String> {

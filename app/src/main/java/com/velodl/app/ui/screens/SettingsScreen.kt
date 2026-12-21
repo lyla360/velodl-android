@@ -125,10 +125,61 @@ fun SettingsScreen(
             SettingsToggleRow(
                 icon = AppIcons.Download,
                 title = "التحميل عبر Wi-Fi فقط",
-                subtitle = "إيقاف التحميل على بيانات الهاتف لحماية الباقة",
+                subtitle = "إيقاف فوري لأي تحميل عند انقطاع Wi-Fi أو استخدام بيانات الهاتف، واستئنافه تلقائياً عند العودة",
                 checked = settings.wifiOnly,
                 onCheckedChange = viewModel::updateWifiOnly
             )
+            SettingsDivider()
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = AppIcons.Tune,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "عدد التحميلات المتزامنة",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = if (settings.maxConcurrentDownloads <= 0) {
+                                "بلا حد — تحميل كل عناصر الطابور معاً"
+                            } else {
+                                "حتى ${settings.maxConcurrentDownloads} تحميلات في نفس الوقت"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(2, 4, 6, 8, 12, 0).forEach { count ->
+                        val label = if (count == 0) "بلا حد" else "$count"
+                        FilterChip(
+                            selected = settings.maxConcurrentDownloads == count,
+                            onClick = { viewModel.updateMaxConcurrentDownloads(count) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                Text(
+                    text = "موصى به 4–8 للحفاظ على استقرار الذاكرة. التغيير يُطبَّق فوراً.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                )
+            }
             SettingsDivider()
             SettingsActionRow(
                 icon = AppIcons.Tune,

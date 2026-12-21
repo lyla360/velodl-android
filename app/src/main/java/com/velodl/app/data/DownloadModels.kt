@@ -52,6 +52,7 @@ enum class ThemeMode(val label: String) {
 @Serializable
 enum class DownloadStatus {
     QUEUED,
+    WAITING_WIFI,
     FETCHING,
     DOWNLOADING,
     MERGING,
@@ -211,6 +212,7 @@ data class AppSettings(
     val autoSyncBrowserCookies: Boolean = true,
     val wifiOnly: Boolean = false,
     val floatingOverlayEnabled: Boolean = false,
+    val maxConcurrentDownloads: Int = 6,
     val concurrentFragments: Int = 4,
     val youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO,
     val cookiesContent: String = "",

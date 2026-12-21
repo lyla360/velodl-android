@@ -33,6 +33,7 @@ class SettingsRepository(private val context: Context) {
         val AUTO_SYNC_COOKIES = booleanPreferencesKey("auto_sync_cookies")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
         val FLOATING_OVERLAY = booleanPreferencesKey("floating_overlay")
+        val MAX_CONCURRENT_DOWNLOADS = intPreferencesKey("max_concurrent_downloads")
         val CONCURRENT_FRAGMENTS = intPreferencesKey("concurrent_fragments")
         val YOUTUBE_CLIENT = stringPreferencesKey("youtube_client")
         val COOKIES = stringPreferencesKey("cookies")
@@ -67,6 +68,9 @@ class SettingsRepository(private val context: Context) {
             autoSyncBrowserCookies = prefs[Keys.AUTO_SYNC_COOKIES] ?: true,
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
             floatingOverlayEnabled = prefs[Keys.FLOATING_OVERLAY] ?: false,
+            maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT_DOWNLOADS] ?: 6).let {
+                if (it <= 0) 0 else it.coerceIn(1, 20)
+            },
             concurrentFragments = (prefs[Keys.CONCURRENT_FRAGMENTS] ?: 4).coerceIn(1, 8),
             youtubeClient = prefs[Keys.YOUTUBE_CLIENT]?.let {
                 runCatching { YouTubeClientMode.valueOf(it) }.getOrNull()
@@ -128,6 +132,11 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateFloatingOverlay(enabled: Boolean) {
         context.dataStore.edit { it[Keys.FLOATING_OVERLAY] = enabled }
+    }
+
+    suspend fun updateMaxConcurrentDownloads(count: Int) {
+        val normalized = if (count <= 0) 0 else count.coerceIn(1, 20)
+        context.dataStore.edit { it[Keys.MAX_CONCURRENT_DOWNLOADS] = normalized }
     }
 
     suspend fun updateConcurrentFragments(count: Int) {

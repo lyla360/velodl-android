@@ -301,6 +301,7 @@ private fun VeloDLRootScreen(
     val activeCount = remember(tasks) {
         tasks.count {
             it.status == DownloadStatus.QUEUED ||
+                it.status == DownloadStatus.WAITING_WIFI ||
                 it.status == DownloadStatus.FETCHING ||
                 it.status == DownloadStatus.DOWNLOADING ||
                 it.status == DownloadStatus.MERGING

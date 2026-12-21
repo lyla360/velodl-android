@@ -157,6 +157,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val currentSettings = settingsRepo.settingsFlow.first()
                 if (currentSettings.autoUpdateYtDlp && engine.isVersionOutdated(currentVersion)) {
+                    if (currentSettings.wifiOnly && !downloadManager.isStrictWifiConnected()) {
+                        return@runCatching
+                    }
                     _isUpdatingEngine.value = true
                     val res = engine.updateEngine(nightly = false)
                     _isUpdatingEngine.value = false
@@ -560,7 +563,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         dismissPlaylistPicker()
-        emitMessage("تمت إضافة ${selected.size} عناصر إلى طابور التحميل (2 في نفس الوقت)")
+        val limitText = if (s.maxConcurrentDownloads <= 0) {
+            "بلا حد متزامن"
+        } else {
+            "${s.maxConcurrentDownloads} في نفس الوقت"
+        }
+        if (s.wifiOnly && !downloadManager.isStrictWifiConnected()) {
+            emitMessage("تمت إضافة ${selected.size} عناصر — بانتظار شبكة Wi-Fi للتحميل")
+        } else {
+            emitMessage("تمت إضافة ${selected.size} عناصر إلى طابور التحميل ($limitText)")
+        }
     }
 
     // Local Video -> MP3 FFmpeg Converter
@@ -747,6 +759,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateAdBlock(e: Boolean) = viewModelScope.launch { settingsRepo.updateAdBlock(e) }
     fun updateAutoSyncBrowserCookies(e: Boolean) = viewModelScope.launch { settingsRepo.updateAutoSyncBrowserCookies(e) }
     fun updateWifiOnly(e: Boolean) = viewModelScope.launch { settingsRepo.updateWifiOnly(e) }
+    fun updateMaxConcurrentDownloads(c: Int) = viewModelScope.launch { settingsRepo.updateMaxConcurrentDownloads(c) }
     fun updateConcurrentFragments(c: Int) = viewModelScope.launch { settingsRepo.updateConcurrentFragments(c) }
     fun updateYoutubeClient(m: YouTubeClientMode) = viewModelScope.launch { settingsRepo.updateYoutubeClient(m) }
     fun updateCookies(content: String) = viewModelScope.launch {

@@ -84,6 +84,7 @@ class HistoryRepository(context: Context) {
         mutex.withLock {
             val updated = _tasks.value.filter {
                 it.status == DownloadStatus.QUEUED ||
+                    it.status == DownloadStatus.WAITING_WIFI ||
                     it.status == DownloadStatus.FETCHING ||
                     it.status == DownloadStatus.DOWNLOADING ||
                     it.status == DownloadStatus.MERGING

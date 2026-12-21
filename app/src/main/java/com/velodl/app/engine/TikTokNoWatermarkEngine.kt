@@ -1,6 +1,7 @@
 package com.velodl.app.engine
 
 import android.content.Context
+import android.net.Network
 import android.net.Uri
 import com.velodl.app.data.DownloadConfig
 import com.velodl.app.data.MediaPreview
@@ -31,17 +32,40 @@ data class TikTokMediaInfo(
  */
 object TikTokNoWatermarkEngine {
 
+    class WifiRequiredException(message: String = "متوقف — بانتظار شبكة Wi-Fi") :
+        IllegalStateException(message)
+
+    private fun openGuardedConnection(
+        urlString: String,
+        wifiOnly: Boolean,
+        wifiNetworkProvider: (() -> Network?)?
+    ): HttpURLConnection {
+        val url = URL(urlString)
+        return if (wifiOnly) {
+            val wifiNetwork = wifiNetworkProvider?.invoke()
+                ?: throw WifiRequiredException()
+            // Bind the socket directly to the Wi-Fi Network so Android cannot route it over cellular data
+            wifiNetwork.openConnection(url) as HttpURLConnection
+        } else {
+            url.openConnection() as HttpURLConnection
+        }
+    }
+
     fun isTikTokUrl(url: String): Boolean {
         val host = runCatching { Uri.parse(url.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
         return host.contains("tiktok.com")
     }
 
-    suspend fun fetchInfo(tiktokUrl: String): Result<TikTokMediaInfo> = withContext(Dispatchers.IO) {
+    suspend fun fetchInfo(
+        tiktokUrl: String,
+        wifiOnly: Boolean = false,
+        wifiNetworkProvider: (() -> Network?)? = null
+    ): Result<TikTokMediaInfo> = withContext(Dispatchers.IO) {
         runCatching {
             val clean = tiktokUrl.trim()
             val encoded = URLEncoder.encode(clean, "UTF-8")
             val endpoint = "https://www.tikwm.com/api/?url=$encoded&hd=1"
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            val conn = openGuardedConnection(endpoint, wifiOnly, wifiNetworkProvider).apply {
                 connectTimeout = 8000
                 readTimeout = 10000
                 requestMethod = "GET"
@@ -99,12 +123,17 @@ object TikTokNoWatermarkEngine {
         context: Context,
         taskId: String,
         config: DownloadConfig,
+        wifiOnly: Boolean = false,
+        wifiNetworkProvider: (() -> Network?)? = null,
         onProgress: (progress: Float, etaSec: Long, line: String) -> Unit
     ): Result<ExportedMedia> = withContext(Dispatchers.IO) {
         val stagingDir = MediaExporter.createStagingDir(context, "tt_$taskId")
         try {
+            if (wifiOnly && wifiNetworkProvider?.invoke() == null) {
+                throw WifiRequiredException()
+            }
             onProgress(2f, -1L, "جاري استخراج رابط تيك توك بدون علامة مائية...")
-            val info = fetchInfo(config.url).getOrThrow()
+            val info = fetchInfo(config.url, wifiOnly, wifiNetworkProvider).getOrThrow()
 
             val isAudio = config.mediaType == MediaType.AUDIO
             val streamUrl = if (isAudio) {
@@ -122,7 +151,7 @@ object TikTokNoWatermarkEngine {
                 .ifBlank { "tiktok_${System.currentTimeMillis()}" }
             val outFile = File(stagingDir, "$safeTitle.$ext")
 
-            val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
+            val conn = openGuardedConnection(streamUrl, wifiOnly, wifiNetworkProvider).apply {
                 connectTimeout = 12000
                 readTimeout = 20000
                 instanceFollowRedirects = true
@@ -137,12 +166,20 @@ object TikTokNoWatermarkEngine {
                 val startTime = System.currentTimeMillis()
                 var downloaded = 0L
                 var lastReportTime = 0L
+                var lastWifiCheckTime = 0L
 
                 conn.inputStream.use { input ->
                     outFile.outputStream().use { output ->
                         val buffer = ByteArray(32 * 1024)
                         while (true) {
                             coroutineContext.ensureActive()
+                            val nowCheck = System.currentTimeMillis()
+                            if (wifiOnly && nowCheck - lastWifiCheckTime >= 250L) {
+                                lastWifiCheckTime = nowCheck
+                                if (wifiNetworkProvider?.invoke() == null) {
+                                    throw WifiRequiredException()
+                                }
+                            }
                             val read = input.read(buffer)
                             if (read == -1) break
                             output.write(buffer, 0, read)

@@ -100,6 +100,7 @@ fun DownloadsScreen(
             FilesFilter.ALL -> tasks
             FilesFilter.ACTIVE -> tasks.filter {
                 it.status == DownloadStatus.QUEUED ||
+                    it.status == DownloadStatus.WAITING_WIFI ||
                     it.status == DownloadStatus.FETCHING ||
                     it.status == DownloadStatus.DOWNLOADING ||
                     it.status == DownloadStatus.MERGING
@@ -404,7 +405,20 @@ private fun DownloadTaskCard(
                     }
                 }
             } else {
-                if (task.status == DownloadStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
+                if (task.status == DownloadStatus.WAITING_WIFI) {
+                    Surface(
+                        color = VeloGold.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "متوقف مؤقتاً لحماية باقة الهاتف — سيُستأنف تلقائياً عند الاتصال بشبكة Wi-Fi.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = VeloGold,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                } else if (task.status == DownloadStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
                         shape = RoundedCornerShape(10.dp),
@@ -429,6 +443,7 @@ private fun DownloadTaskCard(
                     Text(
                         text = when (task.status) {
                             DownloadStatus.COMPLETED -> "مكتمل"
+                            DownloadStatus.WAITING_WIFI -> "بانتظار Wi-Fi"
                             DownloadStatus.FAILED -> "فشل"
                             DownloadStatus.CANCELED -> "ملغي"
                             else -> ""
@@ -436,6 +451,7 @@ private fun DownloadTaskCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = when (task.status) {
                             DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.tertiary
+                            DownloadStatus.WAITING_WIFI -> VeloGold
                             DownloadStatus.FAILED -> MaterialTheme.colorScheme.error
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },

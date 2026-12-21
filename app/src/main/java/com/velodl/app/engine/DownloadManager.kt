@@ -3,6 +3,7 @@ package com.velodl.app.engine
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.core.content.ContextCompat
@@ -15,6 +16,7 @@ import com.velodl.app.data.MediaType
 import com.velodl.app.data.SettingsRepository
 import com.velodl.app.service.DownloadService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,8 +24,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -34,12 +36,235 @@ class DownloadManager(
     private val settingsRepository: SettingsRepository
 ) {
 
+    private class SlotWaiter {
+        val signal = CompletableDeferred<Unit>()
+        var granted = false
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
-    // Limit simultaneous yt-dlp processes so large playlists download smoothly without OOM/lag
-    private val downloadSemaphore = Semaphore(permits = 2)
+    private val pausingForWifiIds = ConcurrentHashMap.newKeySet<String>()
+    private val policyMutex = Mutex()
+
+    // Dynamic concurrency limiter (supports live changes from Settings; 0 = unlimited)
+    private val slotMutex = Mutex()
+    private var runningCount = 0
+    @Volatile
+    private var maxConcurrentLimit: Int = 6
+    private val slotWaiters = ArrayDeque<SlotWaiter>()
+
+    @Volatile
+    private var wifiOnlyEnabled: Boolean = false
 
     val tasks: StateFlow<List<DownloadTask>> = historyRepository.tasks
+
+    init {
+        observeSettings()
+        registerNetworkMonitor()
+    }
+
+    private fun observeSettings() {
+        scope.launch {
+            settingsRepository.settingsFlow.collect { s ->
+                val newLimit = if (s.maxConcurrentDownloads <= 0) 0 else s.maxConcurrentDownloads.coerceIn(1, 20)
+                val limitChanged = newLimit != maxConcurrentLimit
+                maxConcurrentLimit = newLimit
+                if (limitChanged) {
+                    dispatchWaiters()
+                }
+                wifiOnlyEnabled = s.wifiOnly
+                evaluateWifiPolicy()
+            }
+        }
+    }
+
+    private fun registerNetworkMonitor() {
+        runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    scope.launch { evaluateWifiPolicy() }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    scope.launch { evaluateWifiPolicy() }
+                }
+
+                override fun onLost(network: Network) {
+                    scope.launch { evaluateWifiPolicy() }
+                }
+
+                override fun onUnavailable() {
+                    scope.launch { evaluateWifiPolicy() }
+                }
+            })
+        }
+    }
+
+    /**
+     * Strictly returns the active Wi-Fi/Ethernet Network ONLY when it has validated internet
+     * and is NOT cellular (or a metered/cellular-backed VPN). Fails CLOSED (returns null) on error
+     * so mobile data can never leak when Wi-Fi Only mode is enabled.
+     */
+    fun findStrictWifiNetwork(): Network? {
+        return runCatching {
+            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
+            val net = cm.activeNetwork ?: return null
+            val caps = cm.getNetworkCapabilities(net) ?: return null
+
+            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (!hasInternet || !isValidated) return null
+
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                return null
+            }
+
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            ) {
+                return net
+            }
+
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                val unmetered = !cm.isActiveNetworkMetered &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                return if (unmetered) net else null
+            }
+
+            null
+        }.getOrDefault(null)
+    }
+
+    fun isStrictWifiConnected(): Boolean = findStrictWifiNetwork() != null
+
+    private fun isNetworkAllowed(requireWifi: Boolean = wifiOnlyEnabled): Boolean {
+        if (!requireWifi) return true
+        return isStrictWifiConnected()
+    }
+
+    private suspend fun evaluateWifiPolicy() {
+        policyMutex.withLock {
+            val requireWifi = wifiOnlyEnabled
+            val allowed = isNetworkAllowed(requireWifi)
+            if (!allowed) {
+                pauseAllForWifi()
+            } else {
+                resumeWaitingWifiTasks()
+            }
+        }
+    }
+
+    private suspend fun pauseAllForWifi() {
+        val idsToPause = activeJobs.keys.toList()
+        if (idsToPause.isEmpty()) return
+
+        idsToPause.forEach { taskId ->
+            pausingForWifiIds.add(taskId)
+            // Kill running network process immediately before disk I/O to prevent mobile data leak
+            engine.cancel(taskId)
+            activeJobs.remove(taskId)?.cancel()
+        }
+        idsToPause.forEach { taskId ->
+            historyRepository.updateTask(taskId) {
+                it.copy(
+                    status = DownloadStatus.WAITING_WIFI,
+                    etaSeconds = -1L,
+                    statusLine = WIFI_WAIT_STATUS_LINE,
+                    errorMessage = null,
+                    fullErrorLog = null
+                )
+            }
+        }
+        stopServiceIfIdle()
+    }
+
+    private fun resumeWaitingWifiTasks() {
+        val waiting = tasks.value.filter {
+            it.status == DownloadStatus.WAITING_WIFI && !activeJobs.containsKey(it.id)
+        }
+        waiting.forEach { task ->
+            pausingForWifiIds.remove(task.id)
+            launchTaskJob(
+                task.copy(
+                    status = DownloadStatus.QUEUED,
+                    etaSeconds = -1L,
+                    statusLine = queuedStatusLine(),
+                    errorMessage = null,
+                    fullErrorLog = null
+                )
+            )
+        }
+    }
+
+    private fun queuedStatusLine(): String {
+        val limit = maxConcurrentLimit
+        return if (limit <= 0) {
+            "في قائمة الانتظار (بلا حد متزامن)..."
+        } else {
+            "في قائمة الانتظار (حتى $limit تحميلات معاً)..."
+        }
+    }
+
+    private suspend fun <T> withDynamicSlot(block: suspend () -> T): T {
+        val waiter = slotMutex.withLock {
+            val limit = maxConcurrentLimit
+            if (limit <= 0 || runningCount < limit) {
+                runningCount++
+                null
+            } else {
+                SlotWaiter().also { slotWaiters.addLast(it) }
+            }
+        }
+
+        if (waiter != null) {
+            try {
+                waiter.signal.await()
+            } catch (ce: CancellationException) {
+                val grantedBeforeCancel = slotMutex.withLock {
+                    slotWaiters.remove(waiter)
+                    if (waiter.granted) {
+                        runningCount = (runningCount - 1).coerceAtLeast(0)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (grantedBeforeCancel) dispatchWaiters()
+                throw ce
+            }
+        }
+
+        return try {
+            block()
+        } finally {
+            slotMutex.withLock {
+                runningCount = (runningCount - 1).coerceAtLeast(0)
+            }
+            dispatchWaiters()
+        }
+    }
+
+    private suspend fun dispatchWaiters() {
+        slotMutex.withLock {
+            while (slotWaiters.isNotEmpty() && (maxConcurrentLimit <= 0 || runningCount < maxConcurrentLimit)) {
+                val next = slotWaiters.removeFirst()
+                if (next.signal.complete(Unit)) {
+                    next.granted = true
+                    runningCount++
+                }
+            }
+        }
+    }
+
+    private fun launchTaskJob(task: DownloadTask) {
+        val job = scope.launch {
+            historyRepository.upsert(task)
+            startServiceIfNeeded()
+            runDownload(task)
+        }
+        activeJobs[task.id] = job
+    }
 
     fun enqueueDownload(
         config: DownloadConfig,
@@ -57,7 +282,7 @@ class DownloadManager(
             "فيديو • $quality • ${config.videoContainer.label}$trimTag"
         }
 
-        val task = DownloadTask(
+        val initialTask = DownloadTask(
             url = config.url.trim(),
             title = preview?.title ?: config.url.trim(),
             uploader = preview?.uploader ?: "",
@@ -65,17 +290,12 @@ class DownloadManager(
             formatLabel = formatLabel,
             mediaType = config.mediaType,
             status = DownloadStatus.QUEUED,
-            statusLine = "في قائمة الانتظار...",
+            statusLine = queuedStatusLine(),
             config = config
         )
 
-        val job = scope.launch {
-            historyRepository.upsert(task)
-            startServiceIfNeeded()
-            runDownload(task)
-        }
-        activeJobs[task.id] = job
-        return task
+        launchTaskJob(initialTask)
+        return initialTask
     }
 
     fun addConvertedAudioRecord(exported: ExportedMedia, formatLabel: String) {
@@ -97,6 +317,7 @@ class DownloadManager(
     }
 
     fun retryDownload(task: DownloadTask) {
+        pausingForWifiIds.remove(task.id)
         val resetTask = task.copy(
             status = DownloadStatus.QUEUED,
             progress = 0f,
@@ -105,15 +326,11 @@ class DownloadManager(
             errorMessage = null,
             fullErrorLog = null
         )
-        val job = scope.launch {
-            historyRepository.upsert(resetTask)
-            startServiceIfNeeded()
-            runDownload(resetTask)
-        }
-        activeJobs[task.id] = job
+        launchTaskJob(resetTask)
     }
 
     fun cancelDownload(taskId: String) {
+        pausingForWifiIds.remove(taskId)
         engine.cancel(taskId)
         activeJobs.remove(taskId)?.cancel()
         scope.launch {
@@ -128,15 +345,18 @@ class DownloadManager(
     }
 
     fun cancelAllActive() {
-        val ids = activeJobs.keys.toList()
-        ids.forEach { cancelDownload(it) }
+        val activeIds = activeJobs.keys.toList()
+        val waitingIds = tasks.value
+            .filter { it.status == DownloadStatus.WAITING_WIFI }
+            .map { it.id }
+        (activeIds + waitingIds).distinct().forEach { cancelDownload(it) }
     }
 
     fun deleteTask(taskId: String, deleteFile: Boolean = false) {
-        val task = tasks.value.firstOrNull { it.id == taskId }
         if (activeJobs.containsKey(taskId)) {
             cancelDownload(taskId)
         }
+        val task = tasks.value.firstOrNull { it.id == taskId }
         if (deleteFile && task != null) {
             runCatching {
                 if (!task.outputUri.isNullOrBlank()) {
@@ -157,41 +377,46 @@ class DownloadManager(
         }
     }
 
-    private fun isOnWifi(): Boolean {
-        return runCatching {
-            val cm = context.getSystemService(ConnectivityManager::class.java) ?: return true
-            val net = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(net) ?: return false
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-        }.getOrDefault(true)
+    private suspend fun markWaitingForWifi(taskId: String) {
+        historyRepository.updateTask(taskId) {
+            it.copy(
+                status = DownloadStatus.WAITING_WIFI,
+                etaSeconds = -1L,
+                statusLine = WIFI_WAIT_STATUS_LINE,
+                errorMessage = null,
+                fullErrorLog = null
+            )
+        }
     }
 
     private suspend fun runDownload(initialTask: DownloadTask) {
         val taskId = initialTask.id
         try {
             val settings = settingsRepository.settingsFlow.first()
+            wifiOnlyEnabled = settings.wifiOnly
+            maxConcurrentLimit = if (settings.maxConcurrentDownloads <= 0) 0 else settings.maxConcurrentDownloads.coerceIn(1, 20)
 
-            if (settings.wifiOnly && !isOnWifi()) {
-                historyRepository.updateTask(taskId) {
-                    it.copy(
-                        status = DownloadStatus.FAILED,
-                        statusLine = "موقوف — بانتظار Wi-Fi",
-                        errorMessage = "وضع التحميل عبر Wi-Fi فقط مفعّل. اتصل بشبكة Wi-Fi أو أوقف الخيار من الإعدادات.",
-                        fullErrorLog = "Wi-Fi Only mode prevented download on metered mobile network."
-                    )
-                }
+            if (settings.wifiOnly && !isStrictWifiConnected()) {
+                markWaitingForWifi(taskId)
                 return
             }
 
             historyRepository.updateTask(taskId) {
                 it.copy(
                     status = DownloadStatus.QUEUED,
-                    statusLine = "في قائمة الانتظار (حتى 2 تحميل متزامن)..."
+                    statusLine = queuedStatusLine()
                 )
             }
 
-            downloadSemaphore.withPermit {
+            withDynamicSlot {
+                // Re-check latest settings & Wi-Fi RIGHT after acquiring a slot
+                val freshSettings = settingsRepository.settingsFlow.first()
+                wifiOnlyEnabled = freshSettings.wifiOnly
+                if (freshSettings.wifiOnly && !isStrictWifiConnected()) {
+                    markWaitingForWifi(taskId)
+                    return@withDynamicSlot
+                }
+
                 historyRepository.updateTask(taskId) {
                     it.copy(
                         status = DownloadStatus.DOWNLOADING,
@@ -200,8 +425,8 @@ class DownloadManager(
                 }
 
                 val mergedConfig = initialTask.config.copy(
-                    concurrentFragments = settings.concurrentFragments,
-                    youtubeClient = settings.youtubeClient
+                    concurrentFragments = freshSettings.concurrentFragments,
+                    youtubeClient = freshSettings.youtubeClient
                 )
 
                 val useDedicatedTikTok = TikTokNoWatermarkEngine.isTikTokUrl(mergedConfig.url) &&
@@ -226,12 +451,18 @@ class DownloadManager(
 
                     scope.launch {
                         historyRepository.updateTask(taskId) { current ->
-                            current.copy(
-                                status = if (isMerging) DownloadStatus.MERGING else DownloadStatus.DOWNLOADING,
-                                progress = if (normalizedProgress >= 0f) normalizedProgress else current.progress,
-                                etaSeconds = eta,
-                                statusLine = displayLine
-                            )
+                            if (current.status == DownloadStatus.WAITING_WIFI ||
+                                current.status == DownloadStatus.CANCELED
+                            ) {
+                                current
+                            } else {
+                                current.copy(
+                                    status = if (isMerging) DownloadStatus.MERGING else DownloadStatus.DOWNLOADING,
+                                    progress = if (normalizedProgress >= 0f) normalizedProgress else current.progress,
+                                    etaSeconds = eta,
+                                    statusLine = displayLine
+                                )
+                            }
                         }
                     }
                 }
@@ -241,26 +472,34 @@ class DownloadManager(
                         context = context,
                         taskId = taskId,
                         config = mergedConfig,
+                        wifiOnly = freshSettings.wifiOnly,
+                        wifiNetworkProvider = { findStrictWifiNetwork() },
                         onProgress = onProgressCallback
                     )
                     if (ttResult.isSuccess) {
                         ttResult
+                    } else if (ttResult.exceptionOrNull() is TikTokNoWatermarkEngine.WifiRequiredException) {
+                        ttResult
                     } else {
-                        // Fallback automatically to yt-dlp if TikWM fails
-                        engine.executeDownload(
-                            processId = taskId,
-                            config = mergedConfig,
-                            cookiesContent = settings.cookiesContent,
-                            autoSyncBrowserCookies = settings.autoSyncBrowserCookies,
-                            onProgress = onProgressCallback
-                        )
+                        // Re-check Wi-Fi before falling back to yt-dlp
+                        if (wifiOnlyEnabled && !isStrictWifiConnected()) {
+                            Result.failure(TikTokNoWatermarkEngine.WifiRequiredException())
+                        } else {
+                            engine.executeDownload(
+                                processId = taskId,
+                                config = mergedConfig,
+                                cookiesContent = freshSettings.cookiesContent,
+                                autoSyncBrowserCookies = freshSettings.autoSyncBrowserCookies,
+                                onProgress = onProgressCallback
+                            )
+                        }
                     }
                 } else {
                     engine.executeDownload(
                         processId = taskId,
                         config = mergedConfig,
-                        cookiesContent = settings.cookiesContent,
-                        autoSyncBrowserCookies = settings.autoSyncBrowserCookies,
+                        cookiesContent = freshSettings.cookiesContent,
+                        autoSyncBrowserCookies = freshSettings.autoSyncBrowserCookies,
                         onProgress = onProgressCallback
                     )
                 }
@@ -288,8 +527,13 @@ class DownloadManager(
                         }
                     },
                     onFailure = { error ->
+                        val wasPausedForWifi = pausingForWifiIds.remove(taskId) ||
+                            error is TikTokNoWatermarkEngine.WifiRequiredException ||
+                            tasks.value.firstOrNull { it.id == taskId }?.status == DownloadStatus.WAITING_WIFI
                         val currentStatus = tasks.value.firstOrNull { it.id == taskId }?.status
-                        if (currentStatus != DownloadStatus.CANCELED) {
+                        if (wasPausedForWifi) {
+                            markWaitingForWifi(taskId)
+                        } else if (currentStatus != DownloadStatus.CANCELED) {
                             val rawError = error.message ?: "حدث خطأ غير متوقع"
                             historyRepository.updateTask(taskId) {
                                 it.copy(
@@ -304,11 +548,17 @@ class DownloadManager(
                 )
             }
         } catch (_: CancellationException) {
-            historyRepository.updateTask(taskId) {
-                it.copy(
-                    status = DownloadStatus.CANCELED,
-                    statusLine = "تم إلغاء التحميل"
-                )
+            val wasPausedForWifi = pausingForWifiIds.remove(taskId) ||
+                tasks.value.firstOrNull { it.id == taskId }?.status == DownloadStatus.WAITING_WIFI
+            if (wasPausedForWifi) {
+                markWaitingForWifi(taskId)
+            } else {
+                historyRepository.updateTask(taskId) {
+                    it.copy(
+                        status = DownloadStatus.CANCELED,
+                        statusLine = "تم إلغاء التحميل"
+                    )
+                }
             }
         } finally {
             activeJobs.remove(taskId)
@@ -329,5 +579,9 @@ class DownloadManager(
                 context.stopService(Intent(context, DownloadService::class.java))
             }
         }
+    }
+
+    companion object {
+        const val WIFI_WAIT_STATUS_LINE = "متوقف مؤقتاً — بانتظار شبكة Wi-Fi"
     }
 }
