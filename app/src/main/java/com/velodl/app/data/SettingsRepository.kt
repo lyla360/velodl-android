@@ -39,6 +39,10 @@ class SettingsRepository(private val context: Context) {
         val CONCURRENT_FRAGMENTS = intPreferencesKey("concurrent_fragments")
         val YOUTUBE_CLIENT = stringPreferencesKey("youtube_client")
         val COOKIES = stringPreferencesKey("cookies")
+        val CLIPBOARD_LINK_DETECTION = booleanPreferencesKey("clipboard_link_detection")
+        val PREVENT_REDOWNLOAD = booleanPreferencesKey("prevent_redownload")
+        val ORGANIZE_BY_CHANNEL = booleanPreferencesKey("organize_by_channel")
+        val LAST_DISMISSED_CLIPBOARD_URL = stringPreferencesKey("last_dismissed_clipboard_url")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
         val WHATSAPP_TREE_URI = stringPreferencesKey("whatsapp_tree_uri")
         val CUSTOM_PWA_APPS = stringPreferencesKey("custom_pwa_apps")
@@ -80,6 +84,10 @@ class SettingsRepository(private val context: Context) {
                 runCatching { YouTubeClientMode.valueOf(it) }.getOrNull()
             } ?: YouTubeClientMode.AUTO,
             cookiesContent = prefs[Keys.COOKIES] ?: "",
+            clipboardLinkDetection = prefs[Keys.CLIPBOARD_LINK_DETECTION] ?: true,
+            preventRedownload = prefs[Keys.PREVENT_REDOWNLOAD] ?: true,
+            organizeByChannel = prefs[Keys.ORGANIZE_BY_CHANNEL] ?: true,
+            lastDismissedClipboardUrl = prefs[Keys.LAST_DISMISSED_CLIPBOARD_URL] ?: "",
             vaultPinHash = prefs[Keys.VAULT_PIN_HASH] ?: "",
             whatsappTreeUri = prefs[Keys.WHATSAPP_TREE_URI] ?: "",
             customPwaApps = customApps
@@ -161,6 +169,22 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateCookies(content: String) {
         context.dataStore.edit { it[Keys.COOKIES] = content }
+    }
+
+    suspend fun updateClipboardLinkDetection(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.CLIPBOARD_LINK_DETECTION] = enabled }
+    }
+
+    suspend fun updatePreventRedownload(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PREVENT_REDOWNLOAD] = enabled }
+    }
+
+    suspend fun updateOrganizeByChannel(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ORGANIZE_BY_CHANNEL] = enabled }
+    }
+
+    suspend fun updateLastDismissedClipboardUrl(url: String) {
+        context.dataStore.edit { it[Keys.LAST_DISMISSED_CLIPBOARD_URL] = url }
     }
 
     suspend fun updateVaultPinHash(hash: String) {

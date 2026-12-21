@@ -489,6 +489,40 @@ private fun VeloDLRootScreen(
                     }
                 }
             }
+
+            // Global clipboard pill on Downloads/Settings tabs (Home has its own pill)
+            AnimatedVisibility(
+                visible = selectedTab != 0 && !clipboardUrl.isNullOrBlank() && !sheetState.isOpen,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp)
+            ) {
+                clipboardUrl?.let { detected ->
+                    Surface(
+                        onClick = {
+                            viewModel.dismissClipboardSuggestion()
+                            viewModel.openDownloadSheet(detected)
+                        },
+                        shape = CircleShape,
+                        color = VeloGold.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.4f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(AppIcons.Paste, contentDescription = null, tint = VeloGold, modifier = Modifier.size(15.dp))
+                            Text(
+                                text = "تم اكتشاف رابط في الحافظة • اضغط للتحميل",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = VeloGold,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 

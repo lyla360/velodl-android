@@ -173,7 +173,9 @@ data class DownloadConfig(
     val downloadPlaylist: Boolean = false,
     val concurrentFragments: Int = 4,
     val youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO,
-    val customArgs: String = ""
+    val customArgs: String = "",
+    val preventRedownload: Boolean = true,
+    val organizeByChannel: Boolean = true
 )
 
 @Serializable
@@ -219,6 +221,10 @@ data class AppSettings(
     val concurrentFragments: Int = 4,
     val youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO,
     val cookiesContent: String = "",
+    val clipboardLinkDetection: Boolean = true,
+    val preventRedownload: Boolean = true,
+    val organizeByChannel: Boolean = true,
+    val lastDismissedClipboardUrl: String = "",
     val vaultPinHash: String = "",
     val whatsappTreeUri: String = "",
     val customPwaApps: List<PwaApp> = emptyList()

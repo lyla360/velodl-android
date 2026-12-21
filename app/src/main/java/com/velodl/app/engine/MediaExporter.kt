@@ -44,7 +44,7 @@ object MediaExporter {
         var primaryExport: ExportedMedia? = null
         var primarySize = -1L
         for (file in candidates) {
-            val exported = exportSingleFile(context, file)
+            val exported = exportSingleFile(context, file, relativeSubFolder(stagingDir, file))
             if (primaryExport == null || file.length() > primarySize) {
                 primaryExport = exported
                 primarySize = file.length()
@@ -55,10 +55,21 @@ object MediaExporter {
             stagingDir.walkTopDown()
                 .filter { it.isFile && it.length() > 0L && it.extension.lowercase() in SUBTITLE_EXTENSIONS }
                 .forEach { subFile ->
-                    runCatching { exportSingleFile(context, subFile) }
+                    runCatching { exportSingleFile(context, subFile, relativeSubFolder(stagingDir, subFile)) }
                 }
         }
         return primaryExport
+    }
+
+    /** Subfolder (e.g. channel name) between staging root and file, sanitized; "" when flat. */
+    private fun relativeSubFolder(stagingDir: File, source: File): String {
+        val rel = runCatching { stagingDir.toURI().relativize(source.toURI()).path }.getOrNull() ?: return ""
+        val folder = rel.substringBeforeLast('/', "")
+        if (folder.isBlank()) return ""
+        return folder.split('/')
+            .map { sanitizeFileName(it) }
+            .filter { it.isNotBlank() && it != "." && it != ".." }
+            .joinToString("/")
     }
 
     private fun collectOutputFiles(stagingDir: File, reportedPath: String?): List<File> {
@@ -85,7 +96,8 @@ object MediaExporter {
         return list
     }
 
-    private fun exportSingleFile(context: Context, source: File): ExportedMedia {
+    private fun exportSingleFile(context: Context, source: File, subFolder: String = ""): ExportedMedia {
+        val relativeSuffix = if (subFolder.isBlank()) "" else "/$subFolder"
         val safeName = sanitizeFileName(source.name)
         val ext = source.extension.lowercase()
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
@@ -109,7 +121,7 @@ object MediaExporter {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeName)
                 put(MediaStore.Downloads.MIME_TYPE, mime)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/VeloDL")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/VeloDL$relativeSuffix")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -125,7 +137,7 @@ object MediaExporter {
                     resolver.update(uri, values, null, null)
                     return ExportedMedia(
                         uriString = uri.toString(),
-                        displayPath = "Downloads/VeloDL/$safeName",
+                        displayPath = "Downloads/VeloDL$relativeSuffix/$safeName",
                         fileName = safeName,
                         mimeType = mime,
                         sizeBytes = size
@@ -138,7 +150,7 @@ object MediaExporter {
 
         // Legacy fallback (Android 7–9 or if MediaStore insert failed)
         val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        val targetDir = File(publicDownloads, "VeloDL").apply { mkdirs() }
+        val targetDir = File(File(publicDownloads, "VeloDL"), subFolder).apply { mkdirs() }
         val targetFile = uniqueTargetFile(targetDir, safeName)
         return try {
             source.copyTo(targetFile, overwrite = true)
@@ -158,8 +170,8 @@ object MediaExporter {
         } catch (_: Exception) {
             // Ultimate safe fallback: persist in app's external Downloads directory
             val appFallbackDir = File(
-                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
-                "VeloDL"
+                File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "VeloDL"),
+                subFolder
             ).apply { mkdirs() }
             val fallbackFile = uniqueTargetFile(appFallbackDir, safeName)
             source.copyTo(fallbackFile, overwrite = true)

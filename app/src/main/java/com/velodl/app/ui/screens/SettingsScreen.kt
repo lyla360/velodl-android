@@ -46,13 +46,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.velodl.app.BuildConfig
@@ -62,8 +65,14 @@ import com.velodl.app.data.QualityPreset
 import com.velodl.app.data.ThemeMode
 import com.velodl.app.data.VideoContainer
 import com.velodl.app.data.YouTubeClientMode
+import com.velodl.app.engine.StorageManager
+import com.velodl.app.engine.StorageStats
 import com.velodl.app.ui.components.AppIcons
 import com.velodl.app.ui.components.SwitchSettingRow
+import com.velodl.app.ui.components.formatBytes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.velodl.app.ui.state.MainViewModel
 import com.velodl.app.ui.theme.VeloGold
 import com.velodl.app.ui.theme.VeloGoldOn
@@ -429,7 +438,36 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Info
+        // 4. Smart Organize (v3.2): clipboard detection, dedupe archive, channel folders, storage
+        SettingsGroupSection(title = "التنظيم الذكي (Smart Organize)") {
+            SettingsToggleRow(
+                icon = AppIcons.Paste,
+                title = "كشف الروابط في الحافظة",
+                subtitle = "بانبثاق صغير عند نسخ رابط فيديو — اضغطه للتحميل مباشرة",
+                checked = settings.clipboardLinkDetection,
+                onCheckedChange = viewModel::updateClipboardLinkDetection
+            )
+            SettingsDivider()
+            SettingsToggleRow(
+                icon = AppIcons.Shield,
+                title = "منع إعادة تحميل نفس الفيديو",
+                subtitle = "يتذكّر ما تم تحميله من قبل ويتخطّاه تلقائياً بدل تنزيله مرة أخرى",
+                checked = settings.preventRedownload,
+                onCheckedChange = viewModel::updatePreventRedownload
+            )
+            SettingsDivider()
+            SettingsToggleRow(
+                icon = AppIcons.Folder,
+                title = "مجلدات حسب القناة",
+                subtitle = "Downloads/VeloDL/<القناة>/<العنوان> — وقوائم التشغيل في مجلد بعنوان القائمة",
+                checked = settings.organizeByChannel,
+                onCheckedChange = viewModel::updateOrganizeByChannel
+            )
+            SettingsDivider()
+            StoragePanel()
+        }
+
+        // 5. Info
         SettingsGroupSection(title = "معلومات (Info)") {
             SettingsActionRow(
                 icon = AppIcons.Folder,
@@ -590,4 +628,150 @@ private fun SettingsDivider() {
         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
         modifier = Modifier.padding(horizontal = 16.dp)
     )
+}
+
+private fun storageSizeText(bytes: Long): String =
+    if (bytes <= 0L) "0 بايت" else formatBytes(bytes)
+
+@Composable
+private fun StoragePanel() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var stats by remember { mutableStateOf<StorageStats?>(null) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var showDuplicateConfirm by remember { mutableStateOf(false) }
+
+    fun refresh() {
+        scope.launch {
+            busy = true
+            stats = withContext(Dispatchers.IO) { StorageManager.getStats(context) }
+            busy = false
+        }
+    }
+
+    LaunchedEffect(Unit) { refresh() }
+
+    Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Icon(
+                imageVector = AppIcons.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(21.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text("التخزين والتنظيف", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                val s = stats
+                Text(
+                    text = when {
+                        busy && s == null -> "جاري حساب حجم المكتبة..."
+                        s == null -> "Downloads/VeloDL"
+                        else -> "المكتبة: ${s.libraryFileCount} ملف • ${storageSizeText(s.libraryBytes)}" +
+                            " — مؤقتة: ${storageSizeText(s.stagingBytes)}" +
+                            if (s.duplicateCount > 0) " — مكررات: ${s.duplicateCount} (${storageSizeText(s.duplicateBytes)})" else ""
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (busy) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = VeloGold)
+            }
+        }
+
+        if (!statusText.isNullOrBlank()) {
+            Text(
+                text = statusText!!,
+                style = MaterialTheme.typography.labelMedium,
+                color = VeloGold,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = { refresh() },
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("تحديث الأرقام")
+            }
+            FilledTonalButton(
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        val freed = withContext(Dispatchers.IO) { StorageManager.cleanStaging(context) }
+                        stats = withContext(Dispatchers.IO) { StorageManager.getStats(context) }
+                        busy = false
+                        statusText = if (freed > 0L) "تم تنظيف الملفات المؤقتة وتحرير ${storageSizeText(freed)}"
+                        else "لا توجد ملفات مؤقتة متبقية"
+                    }
+                },
+                enabled = !busy && (stats?.stagingBytes ?: 0L) > 0L,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("تنظيف المؤقتة")
+            }
+        }
+
+        val dupCount = stats?.duplicateCount ?: 0
+        if (dupCount > 0) {
+            OutlinedButton(
+                onClick = { showDuplicateConfirm = true },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+            ) {
+                Text("حذف $dupCount ملف مكرر (${storageSizeText(stats?.duplicateBytes ?: 0L)})")
+            }
+        }
+    }
+
+    if (showDuplicateConfirm) {
+        val s = stats
+        AlertDialog(
+            onDismissRequest = { showDuplicateConfirm = false },
+            title = { Text("حذف الملفات المكررة؟") },
+            text = {
+                Text(
+                    "سيتم حذف ${s?.duplicateCount ?: 0} ملف بنفس الاسم والحجم (مع الاحتفاظ بنسخة واحدة من كل ملف)، " +
+                        "وتحرير ${storageSizeText(s?.duplicateBytes ?: 0L)} تقريباً."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDuplicateConfirm = false
+                        scope.launch {
+                            busy = true
+                            val (deleted, freed) = withContext(Dispatchers.IO) { StorageManager.deleteDuplicates(context) }
+                            stats = withContext(Dispatchers.IO) { StorageManager.getStats(context) }
+                            busy = false
+                            statusText = if (deleted > 0) "تم حذف $deleted ملف مكرر وتحرير ${storageSizeText(freed)}"
+                            else "تعذر حذف المكررات"
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VeloGold, contentColor = VeloGoldOn)
+                ) {
+                    Text("حذف المكررات", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDuplicateConfirm = false }) { Text("إلغاء") }
+            }
+        )
+    }
 }

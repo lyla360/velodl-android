@@ -426,7 +426,9 @@ class DownloadManager(
 
                 val mergedConfig = initialTask.config.copy(
                     concurrentFragments = freshSettings.concurrentFragments,
-                    youtubeClient = freshSettings.youtubeClient
+                    youtubeClient = freshSettings.youtubeClient,
+                    preventRedownload = freshSettings.preventRedownload,
+                    organizeByChannel = freshSettings.organizeByChannel
                 )
 
                 val useDedicatedTikTok = TikTokNoWatermarkEngine.isTikTokUrl(mergedConfig.url) &&
@@ -467,7 +469,19 @@ class DownloadManager(
                     }
                 }
 
-                val result = if (useDedicatedTikTok) {
+                // Dedicated TikTok engine bypasses yt-dlp's archive: dedupe via history instead.
+                val tiktokAlreadyDownloaded = useDedicatedTikTok && mergedConfig.preventRedownload &&
+                    tasks.value.any {
+                        it.id != taskId &&
+                            it.status == DownloadStatus.COMPLETED &&
+                            it.url.trim().trimEnd('/') == mergedConfig.url.trim().trimEnd('/')
+                    }
+
+                val result = if (tiktokAlreadyDownloaded) {
+                    Result.failure<ExportedMedia>(
+                        AlreadyDownloadedException("تم تحميل هذا الفيديو من قبل وهو موجود في Downloads/VeloDL")
+                    )
+                } else if (useDedicatedTikTok) {
                     val ttResult = TikTokNoWatermarkEngine.downloadNoWatermark(
                         context = context,
                         taskId = taskId,
@@ -531,7 +545,31 @@ class DownloadManager(
                             error is TikTokNoWatermarkEngine.WifiRequiredException ||
                             tasks.value.firstOrNull { it.id == taskId }?.status == DownloadStatus.WAITING_WIFI
                         val currentStatus = tasks.value.firstOrNull { it.id == taskId }?.status
-                        if (wasPausedForWifi) {
+                        if (error is AlreadyDownloadedException && currentStatus != DownloadStatus.CANCELED) {
+                            // Archive hit: not a failure — complete the task pointing at the existing file.
+                            val targetUrl = initialTask.url.trim().trimEnd('/')
+                            val existing = tasks.value
+                                .filter {
+                                    it.id != taskId &&
+                                        it.status == DownloadStatus.COMPLETED &&
+                                        it.url.trim().trimEnd('/') == targetUrl
+                                }
+                                .maxByOrNull { it.createdAt }
+                            historyRepository.updateTask(taskId) {
+                                it.copy(
+                                    status = DownloadStatus.COMPLETED,
+                                    progress = 1f,
+                                    etaSeconds = 0L,
+                                    statusLine = "تم تحميله سابقاً — موجود في ${existing?.outputPath ?: "Downloads/VeloDL"}",
+                                    outputPath = existing?.outputPath ?: "Downloads/VeloDL",
+                                    outputUri = existing?.outputUri,
+                                    mimeType = existing?.mimeType ?: it.mimeType,
+                                    fileSizeBytes = existing?.fileSizeBytes ?: it.fileSizeBytes,
+                                    errorMessage = null,
+                                    fullErrorLog = null
+                                )
+                            }
+                        } else if (wasPausedForWifi) {
                             markWaitingForWifi(taskId)
                         } else if (currentStatus != DownloadStatus.CANCELED) {
                             val rawError = error.message ?: "حدث خطأ غير متوقع"

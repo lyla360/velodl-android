@@ -77,6 +77,13 @@ data class PlaylistPickerState(
     val error: String? = null
 )
 
+private val SUPPORTED_VIDEO_HOSTS = listOf(
+    "youtube.com", "youtu.be", "tiktok.com", "instagram.com",
+    "facebook.com", "fb.watch", "x.com", "twitter.com",
+    "soundcloud.com", "vimeo.com", "reddit.com", "dailymotion.com",
+    "twitch.tv", "bilibili.com"
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as VeloDLApp
@@ -183,14 +190,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateDetectedClipboardUrl(raw: String?) {
         if (raw.isNullOrBlank()) return
+        if (!settings.value.clipboardLinkDetection) return
         val match = Regex("""https?://\S+""").find(raw)?.value
-        if (!match.isNullOrBlank()) {
-            _clipboardDetectedUrl.value = match
-        }
+            ?.trimEnd('.', ',', ')', ']', '}', '"', '\'', '»')
+            ?.takeIf { it.isNotBlank() }
+            ?: return
+        if (match == _clipboardDetectedUrl.value) return
+        if (match == settings.value.lastDismissedClipboardUrl) return
+        if (!isSupportedVideoUrl(match)) return
+        _clipboardDetectedUrl.value = match
     }
 
     fun dismissClipboardSuggestion() {
+        val url = _clipboardDetectedUrl.value
         _clipboardDetectedUrl.value = null
+        if (!url.isNullOrBlank()) {
+            viewModelScope.launch { settingsRepo.updateLastDismissedClipboardUrl(url) }
+        }
+    }
+
+    private fun isSupportedVideoUrl(url: String): Boolean {
+        val host = Uri.parse(url).host?.lowercase()?.removePrefix("www.") ?: return false
+        return SUPPORTED_VIDEO_HOSTS.any { host == it || host.endsWith(".$it") }
     }
 
     fun looksLikeUrl(input: String): Boolean {
@@ -420,7 +441,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             downloadPlaylist = st.downloadPlaylist,
             concurrentFragments = appSettings.concurrentFragments,
             youtubeClient = appSettings.youtubeClient,
-            customArgs = st.customArgs
+            customArgs = st.customArgs,
+            preventRedownload = appSettings.preventRedownload,
+            organizeByChannel = appSettings.organizeByChannel
         )
         cancelActivePreviewProcess()
         downloadManager.enqueueDownload(config, st.preview)
@@ -447,7 +470,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             downloadPlaylist = st.downloadPlaylist,
             concurrentFragments = appSettings.concurrentFragments,
             youtubeClient = appSettings.youtubeClient,
-            customArgs = st.customArgs
+            customArgs = st.customArgs,
+            preventRedownload = appSettings.preventRedownload,
+            organizeByChannel = appSettings.organizeByChannel
         )
         cancelActivePreviewProcess()
         downloadManager.enqueueDownload(config, st.preview)
@@ -568,7 +593,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 subtitleLangs = s.defaultSubtitleLangs,
                 useSponsorBlock = s.useSponsorBlock,
                 concurrentFragments = s.concurrentFragments,
-                youtubeClient = s.youtubeClient
+                youtubeClient = s.youtubeClient,
+                preventRedownload = s.preventRedownload,
+                organizeByChannel = s.organizeByChannel
             )
             downloadManager.enqueueDownload(
                 cfg,
@@ -777,6 +804,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateMaxConcurrentDownloads(c: Int) = viewModelScope.launch { settingsRepo.updateMaxConcurrentDownloads(c) }
     fun updateConcurrentFragments(c: Int) = viewModelScope.launch { settingsRepo.updateConcurrentFragments(c) }
     fun updateYoutubeClient(m: YouTubeClientMode) = viewModelScope.launch { settingsRepo.updateYoutubeClient(m) }
+    fun updateClipboardLinkDetection(e: Boolean) = viewModelScope.launch { settingsRepo.updateClipboardLinkDetection(e) }
+    fun updatePreventRedownload(e: Boolean) = viewModelScope.launch { settingsRepo.updatePreventRedownload(e) }
+    fun updateOrganizeByChannel(e: Boolean) = viewModelScope.launch { settingsRepo.updateOrganizeByChannel(e) }
     fun updateCookies(content: String) = viewModelScope.launch {
         settingsRepo.updateCookies(content)
         emitMessage("تم حفظ ملف الـ Cookies")

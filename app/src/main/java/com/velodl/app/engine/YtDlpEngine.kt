@@ -1,6 +1,7 @@
 package com.velodl.app.engine
 
 import android.content.Context
+import android.os.Environment
 import android.util.Log
 import com.velodl.app.data.DownloadConfig
 import com.velodl.app.data.ExtractedFormat
@@ -25,6 +26,9 @@ data class PlaylistFetchResult(
     val title: String,
     val entries: List<PlaylistEntry>
 )
+
+/** Thrown when yt-dlp skips a video because it is already in the download archive. */
+class AlreadyDownloadedException(message: String) : Exception(message)
 
 class YtDlpEngine(private val context: Context) {
 
@@ -280,7 +284,11 @@ class YtDlpEngine(private val context: Context) {
 
             onProgress(100f, 0L, "جاري حفظ الملف في Downloads/VeloDL...")
             val exported = MediaExporter.exportFromStaging(context, stagingDir, reportedPath)
-                ?: throw IllegalStateException("اكتمل التنفيذ ولكن لم يتم العثور على ملف وسائط ناتج.")
+                ?: throw (if (isArchiveSkipOutput(response.out)) {
+                    AlreadyDownloadedException("تم تحميل هذا الفيديو من قبل وهو موجود في Downloads/VeloDL")
+                } else {
+                    IllegalStateException("اكتمل التنفيذ ولكن لم يتم العثور على ملف وسائط ناتج.")
+                })
 
             Result.success(exported)
         } catch (e: Throwable) {
@@ -372,7 +380,11 @@ class YtDlpEngine(private val context: Context) {
             }
             onProgress(100f, 0L, "جاري حفظ الملف في Downloads/VeloDL...")
             val exported = MediaExporter.exportFromStaging(context, stagingDir, reportedPath)
-                ?: throw IllegalStateException("اكتمل التنفيذ ولكن لم يتم العثور على ملف وسائط ناتج.")
+                ?: throw (if (isArchiveSkipOutput(response.out)) {
+                    AlreadyDownloadedException("تم تحميل هذا الفيديو من قبل وهو موجود في Downloads/VeloDL")
+                } else {
+                    IllegalStateException("اكتمل التنفيذ ولكن لم يتم العثور على ملف وسائط ناتج.")
+                })
             Result.success(exported)
         } catch (t: Throwable) {
             Result.failure(t)
@@ -407,6 +419,20 @@ class YtDlpEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Persistent yt-dlp download-archive (outside any staging dir, so it survives
+     * the per-download staging cleanup). yt-dlp appends one "extractor id" line
+     * per completed download and skips archived videos on later runs.
+     */
+    private fun downloadArchiveFile(): File {
+        val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir
+        val dir = File(base, "VeloDL").apply { mkdirs() }
+        return File(dir, "download-archive.txt")
+    }
+
+    private fun isArchiveSkipOutput(output: String?): Boolean =
+        output?.contains("has already been recorded in the archive", ignoreCase = true) == true
+
     private fun normalizeSubtitleLangs(raw: String): String {
         // Avoid wildcard "ar.*" which matches auto-translated tracks like "ar-en" and triggers YouTube HTTP 429!
         val clean = raw.trim().ifBlank { "ar,en" }
@@ -430,13 +456,22 @@ class YtDlpEngine(private val context: Context) {
     ): YoutubeDLRequest {
         val request = YoutubeDLRequest(config.url.trim())
 
-        val template = if (config.downloadPlaylist) {
-            "%(playlist_index)02d - %(title).110B.%(ext)s"
-        } else {
-            "%(title).140B.%(ext)s"
+        // Organized layout: Downloads/VeloDL/<channel-or-playlist>/<title>
+        // (exporter preserves the subfolder from staging into MediaStore).
+        val template = when {
+            config.downloadPlaylist && config.organizeByChannel ->
+                "%(playlist_title,playlist|VeloDL).60B/%(playlist_index)02d - %(title).110B.%(ext)s"
+            config.downloadPlaylist ->
+                "%(playlist_index)02d - %(title).110B.%(ext)s"
+            config.organizeByChannel ->
+                "%(uploader,channel,creator|VeloDL).80B/%(title).110B.%(ext)s"
+            else -> "%(title).140B.%(ext)s"
         }
 
         request.addOption("-P", stagingDir.absolutePath)
+        if (config.preventRedownload) {
+            request.addOption("--download-archive", downloadArchiveFile().absolutePath)
+        }
         request.addOption("-o", template)
         request.addOption("--no-mtime")
         request.addOption("--no-warnings")
