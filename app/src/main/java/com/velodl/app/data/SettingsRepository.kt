@@ -27,6 +27,8 @@ class SettingsRepository(private val context: Context) {
         val DEFAULT_QUALITY = stringPreferencesKey("default_quality")
         val EMBED_METADATA = booleanPreferencesKey("embed_metadata")
         val EMBED_THUMBNAIL = booleanPreferencesKey("embed_thumbnail")
+        val DOWNLOAD_SUBTITLES = booleanPreferencesKey("download_subtitles")
+        val SUBTITLE_LANGS = stringPreferencesKey("subtitle_langs")
         val SPONSOR_BLOCK = booleanPreferencesKey("sponsor_block")
         val AUTO_UPDATE_YTDLP = booleanPreferencesKey("auto_update_ytdlp")
         val ADBLOCK = booleanPreferencesKey("adblock")
@@ -62,6 +64,8 @@ class SettingsRepository(private val context: Context) {
             } ?: QualityPreset.HD_720,
             embedMetadata = prefs[Keys.EMBED_METADATA] ?: true,
             embedThumbnail = prefs[Keys.EMBED_THUMBNAIL] ?: true,
+            defaultDownloadSubtitles = prefs[Keys.DOWNLOAD_SUBTITLES] ?: false,
+            defaultSubtitleLangs = prefs[Keys.SUBTITLE_LANGS]?.takeIf { it.isNotBlank() } ?: "ar.*,en.*",
             useSponsorBlock = prefs[Keys.SPONSOR_BLOCK] ?: false,
             autoUpdateYtDlp = prefs[Keys.AUTO_UPDATE_YTDLP] ?: true,
             adBlockEnabled = prefs[Keys.ADBLOCK] ?: true,
@@ -108,6 +112,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateEmbedThumbnail(enabled: Boolean) {
         context.dataStore.edit { it[Keys.EMBED_THUMBNAIL] = enabled }
+    }
+
+    suspend fun updateDefaultDownloadSubtitles(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DOWNLOAD_SUBTITLES] = enabled }
+    }
+
+    suspend fun updateDefaultSubtitleLangs(langs: String) {
+        context.dataStore.edit { it[Keys.SUBTITLE_LANGS] = langs.trim().ifBlank { "ar.*,en.*" } }
     }
 
     suspend fun updateSponsorBlock(enabled: Boolean) {

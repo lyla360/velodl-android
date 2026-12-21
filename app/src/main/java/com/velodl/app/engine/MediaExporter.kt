@@ -24,6 +24,7 @@ object MediaExporter {
         "mp4", "mkv", "webm", "mov", "avi", "flv", "3gp", "ts",
         "mp3", "m4a", "opus", "ogg", "flac", "wav", "aac", "wma"
     )
+    private val SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa", "ttml")
 
     fun createStagingDir(context: Context, taskId: String): File {
         val base = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir
@@ -41,11 +42,21 @@ object MediaExporter {
         if (candidates.isEmpty()) return null
 
         var primaryExport: ExportedMedia? = null
+        var primarySize = -1L
         for (file in candidates) {
             val exported = exportSingleFile(context, file)
-            if (primaryExport == null || file.length() > (primaryExport.sizeBytes)) {
+            if (primaryExport == null || file.length() > primarySize) {
                 primaryExport = exported
+                primarySize = file.length()
             }
+        }
+        // Also export any leftover sidecar subtitle files (.srt/.vtt/.ass) if embedding was skipped
+        if (stagingDir.exists()) {
+            stagingDir.walkTopDown()
+                .filter { it.isFile && it.length() > 0L && it.extension.lowercase() in SUBTITLE_EXTENSIONS }
+                .forEach { subFile ->
+                    runCatching { exportSingleFile(context, subFile) }
+                }
         }
         return primaryExport
     }
@@ -85,6 +96,10 @@ object MediaExporter {
             "m4a" -> "audio/mp4"
             "opus" -> "audio/opus"
             "flac" -> "audio/flac"
+            "srt" -> "application/x-subrip"
+            "vtt" -> "text/vtt"
+            "ass", "ssa" -> "text/x-ssa"
+            "ttml" -> "application/ttml+xml"
             else -> "application/octet-stream"
         }
         val size = source.length()

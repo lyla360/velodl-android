@@ -244,6 +244,37 @@ fun SettingsScreen(
                         onCheckedChange = viewModel::updateDefaultEmbedThumbnail
                     )
                     SwitchSettingRow(
+                        title = "تحميل الترجمات تلقائياً (مدمجة SRT)",
+                        subtitle = "تحميل ودمج الترجمة داخل الفيديو تلقائياً مع حفظ نسخة احتياطية عند الحاجة",
+                        checked = settings.defaultDownloadSubtitles,
+                        onCheckedChange = viewModel::updateDefaultDownloadSubtitles
+                    )
+                    AnimatedVisibility(visible = settings.defaultDownloadSubtitles) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("لغات الترجمة المفضّلة", style = MaterialTheme.typography.labelMedium)
+                            val langPresets = listOf(
+                                "ar.*,en.*" to "عربي + إنجليزي",
+                                "ar.*" to "عربي فقط",
+                                "en.*" to "إنجليزي",
+                                "fr.*" to "فرنسي",
+                                "ar.*,en.*,fr.*" to "عربي + إنجليزي + فرنسي",
+                                "all" to "كل اللغات"
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                langPresets.forEach { (code, label) ->
+                                    FilterChip(
+                                        selected = settings.defaultSubtitleLangs == code,
+                                        onClick = { viewModel.updateDefaultSubtitleLangs(code) },
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    SwitchSettingRow(
                         title = "تخطي الإعلانات بـ SponsorBlock",
                         checked = settings.useSponsorBlock,
                         onCheckedChange = viewModel::updateDefaultSponsorBlock

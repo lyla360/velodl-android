@@ -58,6 +58,7 @@ data class DownloadSheetState(
     val embedMetadata: Boolean = true,
     val embedThumbnail: Boolean = true,
     val downloadSubtitles: Boolean = false,
+    val subtitleLangs: String = "ar.*,en.*",
     val useSponsorBlock: Boolean = false,
     val downloadPlaylist: Boolean = false,
     val customArgs: String = ""
@@ -72,6 +73,7 @@ data class PlaylistPickerState(
     val selectedQuality: QualityPreset = QualityPreset.HD_720,
     val selectedAudioContainer: AudioContainer = AudioContainer.MP3,
     val selectedAudioBitrate: Int? = 128,
+    val downloadSubtitles: Boolean = false,
     val error: String? = null
 )
 
@@ -314,6 +316,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             trimEndSec = initialDur,
             embedMetadata = currentSettings.embedMetadata,
             embedThumbnail = currentSettings.embedThumbnail,
+            downloadSubtitles = currentSettings.defaultDownloadSubtitles,
+            subtitleLangs = currentSettings.defaultSubtitleLangs,
             useSponsorBlock = currentSettings.useSponsorBlock,
             downloadPlaylist = false
         )
@@ -395,6 +399,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleSheetEmbedMetadata(v: Boolean) = _sheetState.update { it.copy(embedMetadata = v) }
     fun toggleSheetEmbedThumbnail(v: Boolean) = _sheetState.update { it.copy(embedThumbnail = v) }
     fun toggleSheetSubtitles(v: Boolean) = _sheetState.update { it.copy(downloadSubtitles = v) }
+    fun setSheetSubtitleLangs(v: String) = _sheetState.update { it.copy(subtitleLangs = v) }
     fun toggleSheetSponsorBlock(v: Boolean) = _sheetState.update { it.copy(useSponsorBlock = v) }
     fun toggleSheetPlaylist(v: Boolean) = _sheetState.update { it.copy(downloadPlaylist = v) }
     fun setSheetCustomArgs(v: String) = _sheetState.update { it.copy(customArgs = v) }
@@ -437,6 +442,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             embedMetadata = st.embedMetadata,
             embedThumbnail = st.embedThumbnail,
             downloadSubtitles = st.downloadSubtitles,
+            subtitleLangs = st.subtitleLangs,
             useSponsorBlock = st.useSponsorBlock,
             downloadPlaylist = st.downloadPlaylist,
             concurrentFragments = appSettings.concurrentFragments,
@@ -469,6 +475,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectedQuality = s.defaultQuality,
             selectedAudioContainer = s.defaultAudioContainer,
             selectedAudioBitrate = 128,
+            downloadSubtitles = s.defaultDownloadSubtitles,
             error = null
         )
         if (initialUrl.isNotBlank()) {
@@ -486,6 +493,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPlaylistAudioOption(container: AudioContainer, bitrateKbps: Int?) = _playlistState.update {
         it.copy(selectedAudioContainer = container, selectedAudioBitrate = bitrateKbps)
+    }
+
+    fun togglePlaylistSubtitles() = _playlistState.update {
+        it.copy(downloadSubtitles = !it.downloadSubtitles)
     }
 
     fun selectAllPlaylistItems(selectAll: Boolean) {
@@ -553,6 +564,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 qualityPreset = st.selectedQuality,
                 embedMetadata = s.embedMetadata,
                 embedThumbnail = s.embedThumbnail,
+                downloadSubtitles = st.downloadSubtitles && !audioOnly,
+                subtitleLangs = s.defaultSubtitleLangs,
                 useSponsorBlock = s.useSponsorBlock,
                 concurrentFragments = s.concurrentFragments,
                 youtubeClient = s.youtubeClient
@@ -754,6 +767,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateDefaultQuality(q: QualityPreset) = viewModelScope.launch { settingsRepo.updateDefaultQuality(q) }
     fun updateDefaultEmbedMetadata(e: Boolean) = viewModelScope.launch { settingsRepo.updateEmbedMetadata(e) }
     fun updateDefaultEmbedThumbnail(e: Boolean) = viewModelScope.launch { settingsRepo.updateEmbedThumbnail(e) }
+    fun updateDefaultDownloadSubtitles(e: Boolean) = viewModelScope.launch { settingsRepo.updateDefaultDownloadSubtitles(e) }
+    fun updateDefaultSubtitleLangs(langs: String) = viewModelScope.launch { settingsRepo.updateDefaultSubtitleLangs(langs) }
     fun updateDefaultSponsorBlock(e: Boolean) = viewModelScope.launch { settingsRepo.updateSponsorBlock(e) }
     fun updateAutoUpdateYtDlp(e: Boolean) = viewModelScope.launch { settingsRepo.updateAutoUpdateYtDlp(e) }
     fun updateAdBlock(e: Boolean) = viewModelScope.launch { settingsRepo.updateAdBlock(e) }

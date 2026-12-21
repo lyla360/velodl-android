@@ -230,6 +230,11 @@ fun PlaylistPickerSheet(
                         onClick = { viewModel.setPlaylistAudioOption(AudioContainer.MP3, 320) },
                         label = { Text("MP3 320K", style = MaterialTheme.typography.labelSmall) }
                     )
+                    FilterChip(
+                        selected = state.downloadSubtitles,
+                        onClick = viewModel::togglePlaylistSubtitles,
+                        label = { Text("CC ترجمات", style = MaterialTheme.typography.labelSmall) }
+                    )
                 }
 
                 LazyColumn(

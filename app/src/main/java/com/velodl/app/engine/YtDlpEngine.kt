@@ -395,9 +395,12 @@ class YtDlpEngine(private val context: Context) {
             request.addOption("--convert-thumbnails", "jpg")
         }
         if (config.downloadSubtitles) {
+            val langs = config.subtitleLangs.trim().ifBlank { "ar.*,en.*" }
             request.addOption("--write-subs")
             request.addOption("--write-auto-subs")
-            request.addOption("--sub-langs", "ar.*,en.*")
+            request.addOption("--sub-langs", langs)
+            request.addOption("--sub-format", "srt/vtt/best")
+            request.addOption("--convert-subs", "srt")
             if (config.mediaType == MediaType.VIDEO) {
                 request.addOption("--embed-subs")
             }

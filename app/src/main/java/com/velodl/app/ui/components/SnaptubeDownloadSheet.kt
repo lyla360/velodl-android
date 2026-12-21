@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -426,10 +427,32 @@ fun SnaptubeDownloadSheet(
                                 onCheckedChange = viewModel::toggleSheetEmbedThumbnail
                             )
                             SwitchSettingRow(
-                                title = "تحميل الترجمات (عربي/إنجليزي)",
+                                title = "تحميل الترجمات ودمجها (SRT)",
                                 checked = state.downloadSubtitles,
                                 onCheckedChange = viewModel::toggleSheetSubtitles
                             )
+                            AnimatedVisibility(visible = state.downloadSubtitles) {
+                                val langPresets = listOf(
+                                    "ar.*,en.*" to "عربي+إنجليزي",
+                                    "ar.*" to "عربي",
+                                    "en.*" to "إنجليزي",
+                                    "fr.*" to "فرنسي",
+                                    "all" to "الكل"
+                                )
+                                FlowRow(
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    langPresets.forEach { (code, label) ->
+                                        FilterChip(
+                                            selected = state.subtitleLangs == code,
+                                            onClick = { viewModel.setSheetSubtitleLangs(code) },
+                                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
+                                }
+                            }
                             SwitchSettingRow(
                                 title = "تخطي الإعلانات (SponsorBlock)",
                                 checked = state.useSponsorBlock,
