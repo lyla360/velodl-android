@@ -35,8 +35,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Badge
@@ -314,6 +312,13 @@ private fun VeloDLRootScreen(
         }
     }
 
+    // Clean native-like PWA browsing (YouTube & standalone apps): the VeloDL
+    // bottom bar is hidden by default there and returns on every other tab.
+    // Scrolling inside the page no longer toggles it (top tabs still auto-hide).
+    LaunchedEffect(isBrowsingPwa) {
+        isBottomBarHidden = isBrowsingPwa
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -404,8 +409,9 @@ private fun VeloDLRootScreen(
                 isConvertingAudio = isConvertingAudio,
                 viewModel = viewModel,
                 onPickVideoForMp3 = onPickVideoForMp3,
-                isActiveScreen = selectedTab == 0,
-                onBrowserScrollHideBars = { hide -> isBottomBarHidden = hide }
+                isActiveScreen = selectedTab == 0
+                // NOTE: no onBrowserScrollHideBars here on purpose — page scroll only
+                // auto-hides the top sub-tabs now; the bottom bar stays hidden in PWAs.
             )
 
             // Overlay Downloads / Settings cleanly on top so WebView state & scroll position stay intact!
@@ -443,48 +449,44 @@ private fun VeloDLRootScreen(
                 }
             }
 
-            // Sleek floating bottom handle to hide/show the app bottom navigation bar anytime while browsing PWAs!
+            // Slim bottom-edge handle while browsing PWAs: the VeloDL bottom bar
+            // stays hidden (clean native-like YouTube page); swipe up / tap this
+            // hairline to bring it back temporarily, swipe down to hide again.
             if (isBrowsingPwa) {
-                Surface(
-                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
-                    color = Color(0xCC16161B),
-                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.16f)),
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .size(width = 72.dp, height = 24.dp)
                         .pointerInput(Unit) {
                             detectVerticalDragGestures { _, dragAmount ->
                                 if (dragAmount < -10f) isBottomBarHidden = false
                                 else if (dragAmount > 10f) isBottomBarHidden = true
                             }
                         }
-                        .clickable { isBottomBarHidden = !isBottomBarHidden }
+                        .clickable { isBottomBarHidden = !isBottomBarHidden },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 1.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (isBottomBarHidden) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "إظهار/إخفاء القائمة السفلية",
-                            tint = VeloGold,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        if (isBottomBarHidden && activeCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .background(VeloGold),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = activeCount.toString(),
-                                    color = Color(0xFF14120A),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
+                    Box(
+                        modifier = Modifier
+                            .size(width = 44.dp, height = 4.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(VeloGold.copy(alpha = if (isBottomBarHidden) 0.45f else 0.2f))
+                    )
+                    if (isBottomBarHidden && activeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(VeloGold),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = activeCount.toString(),
+                                color = Color(0xFF14120A),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
                         }
                     }
                 }
