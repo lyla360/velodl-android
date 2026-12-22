@@ -786,9 +786,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     emptyList()
                 }
-                _localLibrary.value = (fromDownloads + fromPicked)
-                    .distinctBy { it.uriString }
-                    .sortedByDescending { it.modifiedAt }
+                _localLibrary.value = LocalLibrary.mergeLibrary(fromDownloads, fromPicked)
                 refreshMissingFiles()
             } finally {
                 _isScanningLibrary.value = false
@@ -817,9 +815,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch(Dispatchers.IO) {
                 val fromDownloads = LocalLibrary.scanDownloadFolder(app)
                 val fromPicked = LocalLibrary.scanPickedFolder(app, uri)
-                _localLibrary.value = (fromDownloads + fromPicked)
-                    .distinctBy { it.uriString }
-                    .sortedByDescending { it.modifiedAt }
+                _localLibrary.value = LocalLibrary.mergeLibrary(fromDownloads, fromPicked)
             }
         }
     }

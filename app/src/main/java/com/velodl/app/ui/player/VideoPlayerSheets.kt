@@ -1,8 +1,10 @@
 package com.velodl.app.ui.player
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -35,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -80,15 +83,11 @@ fun SubtitlesSheet(
     tracks: List<TrackOption>,
     subtitlesDisabled: Boolean,
     externalSubtitleName: String?,
-    sizePreset: SubtitleSizePreset,
-    stylePreset: SubtitleStylePreset,
-    bottomMarginFraction: Float,
+    appearance: SubtitleAppearance,
     onDisableSubtitles: () -> Unit,
     onSelectTrack: (TrackOption) -> Unit,
     onPickExternalFile: () -> Unit,
-    onChangeSize: (SubtitleSizePreset) -> Unit,
-    onChangeStyle: (SubtitleStylePreset) -> Unit,
-    onChangeBottomMargin: (Float) -> Unit,
+    onChangeAppearance: (SubtitleAppearance) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -102,7 +101,7 @@ fun SubtitlesSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 520.dp)
+                .heightIn(max = 640.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 26.dp),
@@ -176,49 +175,195 @@ fun SubtitlesSheet(
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
 
-            Text("حجم الخط", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
+            // Live preview with the exact rendering used over the video
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(96.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF0B0B0E)),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                SubtitleOverlayText(
+                    text = "هادي معاينة الترجمة — Subtitle preview",
+                    appearance = appearance,
+                    modifier = Modifier.padding(
+                        bottom = (appearance.bottomMarginFraction * 96).dp.coerceIn(2.dp, 60.dp)
+                    )
+                )
+            }
+
+            SubtitleSliderRow(
+                label = "حجم الخط",
+                valueText = "${appearance.sizeSp.toInt()}",
+                value = appearance.sizeSp,
+                range = 12f..38f,
+                onChange = { onChangeAppearance(appearance.copy(sizeSp = it)) }
+            )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SubtitleSizePreset.entries.forEach { preset ->
                     FilterChip(
-                        selected = sizePreset == preset,
-                        onClick = { onChangeSize(preset) },
+                        selected = appearance.sizeSp == preset.sp,
+                        onClick = { onChangeAppearance(appearance.copy(sizeSp = preset.sp)) },
                         label = { Text(preset.label) },
                         colors = darkGoldChipColors()
                     )
                 }
             }
 
-            Text("مظهر الترجمة", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
+            SubtitleSliderRow(
+                label = "الإزاحة أعلى / أسفل",
+                valueText = "${(appearance.bottomMarginFraction * 100).toInt()}%",
+                value = appearance.bottomMarginFraction,
+                range = 0.01f..0.45f,
+                onChange = { onChangeAppearance(appearance.copy(bottomMarginFraction = it)) }
+            )
+
+            Text("نوع الخط", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SubtitleFont.entries.forEach { font ->
+                    FilterChip(
+                        selected = appearance.font == font,
+                        onClick = { onChangeAppearance(appearance.copy(font = font)) },
+                        label = { Text(font.label, style = MaterialTheme.typography.labelSmall) },
+                        colors = darkGoldChipColors()
+                    )
+                }
+            }
+
+            Text("تدرج لون النص", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SubtitleGradient.entries.forEach { gradient ->
+                    FilterChip(
+                        selected = appearance.gradient == gradient,
+                        onClick = { onChangeAppearance(appearance.copy(gradient = gradient)) },
+                        label = { Text(gradient.label, style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(
+                                        androidx.compose.ui.graphics.Brush.verticalGradient(gradient.colors)
+                                    )
+                            )
+                        },
+                        colors = darkGoldChipColors()
+                    )
+                }
+            }
+
+            SubtitleSliderRow(
+                label = "شفافية النص",
+                valueText = "${(appearance.textOpacity * 100).toInt()}%",
+                value = appearance.textOpacity,
+                range = 0.15f..1f,
+                onChange = { onChangeAppearance(appearance.copy(textOpacity = it)) }
+            )
+
+            Text("لون خلفية الترجمة", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SubtitleBackground.entries.forEach { bg ->
+                    FilterChip(
+                        selected = appearance.background == bg,
+                        onClick = { onChangeAppearance(appearance.copy(background = bg)) },
+                        label = { Text(bg.label, style = MaterialTheme.typography.labelSmall) },
+                        leadingIcon = if (bg.color != null) {
+                            {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(bg.color)
+                                )
+                            }
+                        } else null,
+                        colors = darkGoldChipColors()
+                    )
+                }
+            }
+
+            SubtitleSliderRow(
+                label = "شفافية الخلفية",
+                valueText = "${(appearance.backgroundOpacity * 100).toInt()}%",
+                value = appearance.backgroundOpacity,
+                range = 0f..1f,
+                onChange = { onChangeAppearance(appearance.copy(backgroundOpacity = it)) }
+            )
+
+            Text("مظاهر جاهزة", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SubtitleStylePreset.entries.forEach { preset ->
                     FilterChip(
-                        selected = stylePreset == preset,
-                        onClick = { onChangeStyle(preset) },
+                        selected = false,
+                        onClick = {
+                            onChangeAppearance(
+                                when (preset) {
+                                    SubtitleStylePreset.OUTLINE -> appearance.copy(
+                                        gradient = SubtitleGradient.NONE,
+                                        background = SubtitleBackground.NONE, textOpacity = 1f
+                                    )
+                                    SubtitleStylePreset.DARK_BOX -> appearance.copy(
+                                        gradient = SubtitleGradient.NONE,
+                                        background = SubtitleBackground.BLACK,
+                                        backgroundOpacity = 0.85f, textOpacity = 1f
+                                    )
+                                    SubtitleStylePreset.CINEMA_GOLD -> appearance.copy(
+                                        gradient = SubtitleGradient.GOLD,
+                                        background = SubtitleBackground.NONE, textOpacity = 1f
+                                    )
+                                    SubtitleStylePreset.TRANSLUCENT -> appearance.copy(
+                                        gradient = SubtitleGradient.NONE,
+                                        background = SubtitleBackground.BLACK,
+                                        backgroundOpacity = 0.45f, textOpacity = 0.95f
+                                    )
+                                }
+                            )
+                        },
                         label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
                         colors = darkGoldChipColors()
                     )
                 }
             }
 
-            Row(
+            OutlinedButton(
+                onClick = { onChangeAppearance(SubtitleAppearance()) },
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                shape = RoundedCornerShape(14.dp)
             ) {
-                Text("الارتفاع عن الأسفل", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
-                Text("${(bottomMarginFraction * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = VeloGold)
+                Text("إعادة تعيين مظهر الترجمة", color = VeloGold, fontWeight = FontWeight.Bold)
             }
-            Slider(
-                value = bottomMarginFraction,
-                onValueChange = onChangeBottomMargin,
-                valueRange = 0.03f..0.28f,
-                colors = SliderDefaults.colors(
-                    thumbColor = VeloGold,
-                    activeTrackColor = VeloGold,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                )
-            )
         }
+    }
+}
+
+@Composable
+private fun SubtitleSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit
+) {
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
+            Text(valueText, style = MaterialTheme.typography.labelSmall, color = VeloGold)
+        }
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = VeloGold,
+                activeTrackColor = VeloGold,
+                inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+            )
+        )
     }
 }
 

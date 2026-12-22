@@ -35,7 +35,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -64,6 +68,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,13 +92,13 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.velodl.app.ui.components.AppIcons
 import com.velodl.app.ui.components.formatDuration
@@ -101,8 +106,11 @@ import com.velodl.app.ui.player.AudioTracksSheet
 import com.velodl.app.ui.player.PlayerResizePreset
 import com.velodl.app.ui.player.ProToolsSheet
 import com.velodl.app.ui.player.SpeedSheet
-import com.velodl.app.ui.player.SubtitleSizePreset
-import com.velodl.app.ui.player.SubtitleStylePreset
+import com.velodl.app.ui.player.SubtitleAppearance
+import com.velodl.app.ui.player.SubtitleBackground
+import com.velodl.app.ui.player.SubtitleFont
+import com.velodl.app.ui.player.SubtitleGradient
+import com.velodl.app.ui.player.SubtitleOverlayText
 import com.velodl.app.ui.player.SubtitlesSheet
 import com.velodl.app.ui.player.TrackOption
 import com.velodl.app.ui.theme.VeloDLTheme
@@ -137,9 +145,7 @@ class VideoPlayerActivity : ComponentActivity() {
     private var externalSubNameState by mutableStateOf<String?>(null)
     private var videoInfoState by mutableStateOf("")
 
-    private var subtitleSizeState by mutableStateOf(SubtitleSizePreset.NORMAL)
-    private var subtitleStyleState by mutableStateOf(SubtitleStylePreset.OUTLINE)
-    private var subtitleMarginState by mutableFloatStateOf(0.08f)
+    private var subtitleAppearanceState by mutableStateOf(SubtitleAppearance())
     private var volumePercentState by mutableIntStateOf(100)
     private var brightnessPercentState by mutableFloatStateOf(0.5f)
     private var resizePresetState by mutableStateOf(PlayerResizePreset.FIT)
@@ -257,9 +263,7 @@ class VideoPlayerActivity : ComponentActivity() {
                     audioTracks = audioTracksState,
                     subtitlesDisabled = subtitlesDisabledState,
                     externalSubtitleName = externalSubNameState,
-                    subtitleSize = subtitleSizeState,
-                    subtitleStyle = subtitleStyleState,
-                    subtitleBottomMargin = subtitleMarginState,
+                    subtitleAppearance = subtitleAppearanceState,
                     volumePercent = volumePercentState,
                     brightness = brightnessPercentState,
                     resizePreset = resizePresetState,
@@ -273,17 +277,9 @@ class VideoPlayerActivity : ComponentActivity() {
                     onDisableSubtitles = { disableSubtitles() },
                     onSelectSubtitleTrack = { selectTrack(C.TRACK_TYPE_TEXT, it) },
                     onSelectAudioTrack = { selectTrack(C.TRACK_TYPE_AUDIO, it) },
-                    onChangeSubtitleSize = {
-                        subtitleSizeState = it
-                        prefs.edit().putString("sub_size", it.name).apply()
-                    },
-                    onChangeSubtitleStyle = {
-                        subtitleStyleState = it
-                        prefs.edit().putString("sub_style", it.name).apply()
-                    },
-                    onChangeSubtitleMargin = {
-                        subtitleMarginState = it
-                        prefs.edit().putFloat("sub_margin", it).apply()
+                    onChangeSubtitleAppearance = { appearance ->
+                        subtitleAppearanceState = appearance
+                        saveSubtitleAppearance(appearance)
                     },
                     onVolumePercentChange = { pct ->
                         volumePercentState = pct
@@ -305,16 +301,38 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     private fun loadPlayerPreferences() {
-        subtitleSizeState = prefs.getString("sub_size", null)
-            ?.let { runCatching { SubtitleSizePreset.valueOf(it) }.getOrNull() }
-            ?: SubtitleSizePreset.NORMAL
-        subtitleStyleState = prefs.getString("sub_style", null)
-            ?.let { runCatching { SubtitleStylePreset.valueOf(it) }.getOrNull() }
-            ?: SubtitleStylePreset.OUTLINE
-        subtitleMarginState = prefs.getFloat("sub_margin", 0.08f).coerceIn(0.03f, 0.28f)
+        fun <T : Enum<T>> enumPref(key: String, values: Array<T>, fallback: T): T =
+            prefs.getString(key, null)?.let { name ->
+                values.firstOrNull { it.name == name }
+            } ?: fallback
+        subtitleAppearanceState = SubtitleAppearance(
+            sizeSp = prefs.getFloat("sub_size_sp", 20f).coerceIn(12f, 38f),
+            bottomMarginFraction = prefs.getFloat("sub_margin", 0.08f).coerceIn(0.01f, 0.45f),
+            font = enumPref("sub_font", SubtitleFont.entries.toTypedArray(), SubtitleFont.BOLD),
+            gradient = enumPref(
+                "sub_gradient", SubtitleGradient.entries.toTypedArray(), SubtitleGradient.NONE
+            ),
+            textOpacity = prefs.getFloat("sub_text_opacity", 1f).coerceIn(0.15f, 1f),
+            background = enumPref(
+                "sub_bg", SubtitleBackground.entries.toTypedArray(), SubtitleBackground.NONE
+            ),
+            backgroundOpacity = prefs.getFloat("sub_bg_opacity", 0.65f).coerceIn(0f, 1f)
+        )
         resizePresetState = prefs.getString("resize_mode", null)
             ?.let { runCatching { PlayerResizePreset.valueOf(it) }.getOrNull() }
             ?: PlayerResizePreset.FIT
+    }
+
+    private fun saveSubtitleAppearance(appearance: SubtitleAppearance) {
+        prefs.edit()
+            .putFloat("sub_size_sp", appearance.sizeSp)
+            .putFloat("sub_margin", appearance.bottomMarginFraction)
+            .putString("sub_font", appearance.font.name)
+            .putString("sub_gradient", appearance.gradient.name)
+            .putFloat("sub_text_opacity", appearance.textOpacity)
+            .putString("sub_bg", appearance.background.name)
+            .putFloat("sub_bg_opacity", appearance.backgroundOpacity)
+            .apply()
     }
 
     private fun buildMediaItem(
@@ -646,9 +664,7 @@ private fun ProVideoPlayerScreen(
     audioTracks: List<TrackOption>,
     subtitlesDisabled: Boolean,
     externalSubtitleName: String?,
-    subtitleSize: SubtitleSizePreset,
-    subtitleStyle: SubtitleStylePreset,
-    subtitleBottomMargin: Float,
+    subtitleAppearance: SubtitleAppearance,
     volumePercent: Int,
     brightness: Float,
     resizePreset: PlayerResizePreset,
@@ -660,9 +676,7 @@ private fun ProVideoPlayerScreen(
     onDisableSubtitles: () -> Unit,
     onSelectSubtitleTrack: (TrackOption) -> Unit,
     onSelectAudioTrack: (TrackOption) -> Unit,
-    onChangeSubtitleSize: (SubtitleSizePreset) -> Unit,
-    onChangeSubtitleStyle: (SubtitleStylePreset) -> Unit,
-    onChangeSubtitleMargin: (Float) -> Unit,
+    onChangeSubtitleAppearance: (SubtitleAppearance) -> Unit,
     onVolumePercentChange: (Int) -> Unit,
     onBrightnessChange: (Float) -> Unit,
     onChangeResize: (PlayerResizePreset) -> Unit
@@ -696,14 +710,29 @@ private fun ProVideoPlayerScreen(
     var hudLabel by remember { mutableStateOf<String?>(null) }
     var hudFraction by remember { mutableStateOf<Float?>(null) }
     var doubleTapHint by remember { mutableStateOf<String?>(null) }
+    var currentCueText by remember { mutableStateOf("") }
     var dragMode by remember { mutableStateOf("") } // "brightness" | "volume" | "seek"
     var dragStartValue by remember { mutableFloatStateOf(0f) }
     var seekPreviewTargetMs by remember { mutableLongStateOf(0L) }
+    // Latest values for gesture callbacks WITHOUT restarting the gesture
+    // detectors: keying pointerInput on brightness/volume rebuilt the
+    // detector on every change, which made drags feel one-step and slow.
+    val brightnessNow by rememberUpdatedState(brightness)
+    val volumeNow by rememberUpdatedState(volumePercent)
+    val durationNow by rememberUpdatedState(durationMs)
+    val lockedNow by rememberUpdatedState(isLocked)
 
     LaunchedEffect(player, loopStartMs, loopEndMs, sleepEndWallMs) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                currentCueText = cueGroup.cues
+                    .mapNotNull { it.text?.toString()?.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n")
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -769,24 +798,24 @@ private fun ProVideoPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .onSizeChanged { containerSize = it }
-            .pointerInput(isLocked, durationMs) {
+            .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = {
                         showControls = !showControls
                     },
                     onDoubleTap = { offset ->
-                        if (isLocked) return@detectTapGestures
+                        if (lockedNow) return@detectTapGestures
                         val half = containerSize.width / 2f
                         if (offset.x < half) {
                             player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
                             doubleTapHint = "« -10 ث"
                         } else {
-                            player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durationMs))
+                            player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durationNow))
                             doubleTapHint = "+10 ث »"
                         }
                     },
                     onLongPress = {
-                        if (isLocked) return@detectTapGestures
+                        if (lockedNow) return@detectTapGestures
                         speedBeforeTurbo = speed
                         isTurboHolding = true
                         player.playbackParameters = PlaybackParameters(2f)
@@ -804,17 +833,17 @@ private fun ProVideoPlayerScreen(
                     }
                 )
             }
-            .pointerInput(isLocked, durationMs, brightness, volumePercent) {
-                if (isLocked) return@pointerInput
+            .pointerInput(Unit) {
+                if (lockedNow) return@pointerInput
                 detectDragGestures(
                     onDragStart = { startOffset ->
                         dragMode = ""
                         dragStartValue = 0f
                         seekPreviewTargetMs = player.currentPosition
                         if (startOffset.x < containerSize.width * 0.42f) {
-                            dragStartValue = brightness
+                            dragStartValue = brightnessNow
                         } else if (startOffset.x > containerSize.width * 0.58f) {
-                            dragStartValue = volumePercent.toFloat()
+                            dragStartValue = volumeNow.toFloat()
                         }
                     },
                     onDragEnd = {
@@ -838,17 +867,17 @@ private fun ProVideoPlayerScreen(
                             dragMode = if (abs(dragAmount.x) > abs(dragAmount.y) * 1.3f) {
                                 "seek"
                             } else if (change.position.x < w / 2f) {
-                                dragStartValue = brightness
+                                dragStartValue = brightnessNow
                                 "brightness"
                             } else {
-                                dragStartValue = volumePercent.toFloat()
+                                dragStartValue = volumeNow.toFloat()
                                 "volume"
                             }
                         }
 
                         when (dragMode) {
                             "brightness" -> {
-                                val delta = -dragAmount.y / (h * 0.7f)
+                                val delta = -dragAmount.y / (h * 0.55f)
                                 dragStartValue = (dragStartValue + delta).coerceIn(0.01f, 1f)
                                 onBrightnessChange(dragStartValue)
                                 hudLabel = "☀️ السطوع ${(dragStartValue * 100).roundToInt()}%"
@@ -856,7 +885,7 @@ private fun ProVideoPlayerScreen(
                             }
 
                             "volume" -> {
-                                val delta = (-dragAmount.y / (h * 0.7f)) * 200f
+                                val delta = (-dragAmount.y / (h * 0.55f)) * 200f
                                 dragStartValue = (dragStartValue + delta).coerceIn(0f, 200f)
                                 val pct = dragStartValue.roundToInt()
                                 onVolumePercentChange(pct)
@@ -866,11 +895,11 @@ private fun ProVideoPlayerScreen(
 
                             "seek" -> {
                                 val deltaMs = ((dragAmount.x / w) * 90_000f).toLong()
-                                seekPreviewTargetMs = (seekPreviewTargetMs + deltaMs).coerceIn(0L, durationMs)
+                                seekPreviewTargetMs = (seekPreviewTargetMs + deltaMs).coerceIn(0L, durationNow)
                                 val diffSec = (seekPreviewTargetMs - player.currentPosition) / 1000L
                                 val sign = if (diffSec >= 0) "+" else ""
                                 hudLabel = "${formatDuration(seekPreviewTargetMs / 1000L)}  ($sign${diffSec}s)"
-                                hudFraction = (seekPreviewTargetMs.toFloat() / durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                                hudFraction = (seekPreviewTargetMs.toFloat() / durationNow.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
                             }
                         }
                     }
@@ -895,47 +924,30 @@ private fun ProVideoPlayerScreen(
                     PlayerResizePreset.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                     PlayerResizePreset.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 }
-                view.subtitleView?.apply {
-                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSize.sp)
-                    setBottomPaddingFraction(subtitleBottomMargin)
-                    val style = when (subtitleStyle) {
-                        SubtitleStylePreset.OUTLINE -> CaptionStyleCompat(
-                            AndroidColor.WHITE,
-                            AndroidColor.TRANSPARENT,
-                            AndroidColor.TRANSPARENT,
-                            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
-                            AndroidColor.BLACK,
-                            null
-                        )
-                        SubtitleStylePreset.DARK_BOX -> CaptionStyleCompat(
-                            AndroidColor.WHITE,
-                            AndroidColor.argb(215, 0, 0, 0),
-                            AndroidColor.TRANSPARENT,
-                            CaptionStyleCompat.EDGE_TYPE_NONE,
-                            AndroidColor.TRANSPARENT,
-                            null
-                        )
-                        SubtitleStylePreset.CINEMA_GOLD -> CaptionStyleCompat(
-                            AndroidColor.rgb(255, 214, 70),
-                            AndroidColor.TRANSPARENT,
-                            AndroidColor.TRANSPARENT,
-                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                            AndroidColor.BLACK,
-                            null
-                        )
-                        SubtitleStylePreset.TRANSLUCENT -> CaptionStyleCompat(
-                            AndroidColor.WHITE,
-                            AndroidColor.argb(120, 0, 0, 0),
-                            AndroidColor.TRANSPARENT,
-                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                            AndroidColor.BLACK,
-                            null
-                        )
-                    }
-                    setStyle(style)
-                }
+                // Subtitles are rendered by our Compose overlay (gradient,
+                // transparency, typeface); hide Media3's own subtitle view.
+                view.subtitleView?.visibility = android.view.View.GONE
             }
         )
+
+        // Subtitle overlay (own rendering: gradient / font / transparency)
+        if (currentCueText.isNotBlank() && !subtitlesDisabled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                val bottomPad = (containerSize.height *
+                    subtitleAppearance.bottomMarginFraction /
+                    androidx.compose.ui.platform.LocalDensity.current.density).dp
+                SubtitleOverlayText(
+                    text = currentCueText,
+                    appearance = subtitleAppearance,
+                    modifier = Modifier.padding(bottom = bottomPad.coerceAtLeast(8.dp))
+                )
+            }
+        }
 
         // Gesture HUD Pill (Brightness / Volume+Boost / Seek Preview / 2x Turbo)
         AnimatedVisibility(
@@ -972,6 +984,36 @@ private fun ProVideoPlayerScreen(
                             modifier = Modifier.size(width = 140.dp, height = 4.dp)
                         )
                     }
+                }
+            }
+        }
+
+        // Side level bar while dragging brightness (left) / volume (right)
+        val sideFraction = hudFraction
+        if ((dragMode == "brightness" || dragMode == "volume") && sideFraction != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 18.dp),
+                contentAlignment = if (dragMode == "brightness") {
+                    Alignment.CenterStart
+                } else {
+                    Alignment.CenterEnd
+                }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(6.dp)
+                        .fillMaxHeight(0.42f)
+                        .background(Color.White.copy(alpha = 0.22f), RoundedCornerShape(3.dp)),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(sideFraction.coerceIn(0.02f, 1f))
+                            .background(VeloGold, RoundedCornerShape(3.dp))
+                    )
                 }
             }
         }
@@ -1145,7 +1187,7 @@ private fun ProVideoPlayerScreen(
                     }
 
                     Surface(
-                        onClick = { player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durationMs)) },
+                        onClick = { player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durationNow)) },
                         shape = CircleShape,
                         color = Color.Black.copy(alpha = 0.45f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
@@ -1252,15 +1294,11 @@ private fun ProVideoPlayerScreen(
             tracks = subtitleTracks,
             subtitlesDisabled = subtitlesDisabled,
             externalSubtitleName = externalSubtitleName,
-            sizePreset = subtitleSize,
-            stylePreset = subtitleStyle,
-            bottomMarginFraction = subtitleBottomMargin,
+            appearance = subtitleAppearance,
             onDisableSubtitles = onDisableSubtitles,
             onSelectTrack = onSelectSubtitleTrack,
             onPickExternalFile = onPickExternalSubtitle,
-            onChangeSize = onChangeSubtitleSize,
-            onChangeStyle = onChangeSubtitleStyle,
-            onChangeBottomMargin = onChangeSubtitleMargin,
+            onChangeAppearance = onChangeSubtitleAppearance,
             onDismiss = { showSubtitlesSheet = false }
         )
     }

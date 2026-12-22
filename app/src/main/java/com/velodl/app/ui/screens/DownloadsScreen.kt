@@ -5,6 +5,26 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.os.Build
+import android.util.LruCache
+import android.util.Size
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import com.velodl.app.ui.components.formatDuration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -89,6 +109,11 @@ private enum class FilesFilter(val label: String) {
     AUDIO("صوت")
 }
 
+private enum class LibraryViewMode(val label: String) { GRID("شبكة كبيرة"), LIST("قائمة صغيرة") }
+private enum class LibrarySort(val label: String) {
+    NEWEST("الأحدث"), NAME("الاسم"), SIZE("الحجم")
+}
+
 @Composable
 fun DownloadsScreen(
     tasks: List<DownloadTask>,
@@ -100,6 +125,18 @@ fun DownloadsScreen(
     val clipboard = LocalClipboardManager.current
     var selectedFilter by remember { mutableStateOf(FilesFilter.ALL) }
     var inspectedErrorTask by remember { mutableStateOf<DownloadTask?>(null) }
+    val libraryPrefs = remember {
+        context.getSharedPreferences("velodl_library_prefs", Context.MODE_PRIVATE)
+    }
+    var libraryViewMode by remember {
+        mutableStateOf(
+            runCatching {
+                LibraryViewMode.valueOf(libraryPrefs.getString("view_mode", "GRID") ?: "GRID")
+            }.getOrDefault(LibraryViewMode.GRID)
+        )
+    }
+    var librarySort by remember { mutableStateOf(LibrarySort.NEWEST) }
+    var libraryQuery by remember { mutableStateOf("") }
 
     val localLibrary by viewModel.localLibrary.collectAsState()
     val missingTaskIds by viewModel.missingTaskIds.collectAsState()
@@ -162,6 +199,29 @@ fun DownloadsScreen(
             }
             FilesFilter.VIDEO -> tasks.filter { it.mediaType == MediaType.VIDEO }
             FilesFilter.AUDIO -> tasks.filter { it.mediaType == MediaType.AUDIO }
+        }
+    }
+
+    val visibleLibrary = remember(localLibrary, selectedFilter, librarySort, libraryQuery) {
+        val byType = when (selectedFilter) {
+            FilesFilter.VIDEO -> localLibrary.filter { !it.isAudio }
+            FilesFilter.AUDIO -> localLibrary.filter { it.isAudio }
+            FilesFilter.ACTIVE -> emptyList()
+            FilesFilter.ALL -> localLibrary
+        }
+        val byQuery = if (libraryQuery.isBlank()) byType else byType.filter {
+            it.name.contains(libraryQuery.trim(), ignoreCase = true) ||
+                it.folderLabel.contains(libraryQuery.trim(), ignoreCase = true)
+        }
+        when (librarySort) {
+            LibrarySort.NEWEST -> byQuery.sortedByDescending { it.modifiedAt }
+            LibrarySort.NAME -> byQuery.sortedBy { it.name.lowercase() }
+            LibrarySort.SIZE -> byQuery.sortedByDescending { it.sizeBytes }
+        }
+    }
+    val groupedLibrary = remember(visibleLibrary) {
+        visibleLibrary.groupBy { item ->
+            item.folderLabel.substringAfterLast('/').ifBlank { "مقاطع من الهاتف" }
         }
     }
 
@@ -286,14 +346,22 @@ fun DownloadsScreen(
                 }
             }
         } else {
-            LazyColumn(
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(
+                    if (libraryViewMode == LibraryViewMode.GRID) 2 else 1
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 90.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(filteredTasks, key = { it.id }) { task ->
+                gridItems(
+                    filteredTasks,
+                    key = { it.id },
+                    span = { GridItemSpan(maxLineSpan) }
+                ) { task ->
                     DownloadTaskCard(
                         task = task,
                         onCancel = { viewModel.cancelDownload(task.id) },
@@ -314,22 +382,117 @@ fun DownloadsScreen(
                 }
 
                 if (localLibrary.isNotEmpty()) {
-                    item(key = "local-library-header") {
-                        Column(modifier = Modifier.padding(top = 10.dp)) {
-                            Text(
-                                text = "مقاطع من الهاتف",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                    item(
+                        key = "local-library-header",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "مكتبة الهاتف",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${visibleLibrary.size} مقطع من Downloads/VeloDL والمجلد المختار، بلا تكرار",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = libraryQuery,
+                                onValueChange = { libraryQuery = it },
+                                placeholder = { Text("ابحث في المكتبة…") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)
                             )
-                            Text(
-                                text = "من مكان التحميل Downloads/VeloDL والمجلد المختار — كتقرا مباشرة من الهاتف",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LibraryViewMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = libraryViewMode == mode,
+                                        onClick = {
+                                            libraryViewMode = mode
+                                            libraryPrefs.edit().putString("view_mode", mode.name).apply()
+                                        },
+                                        label = { Text(mode.label) }
+                                    )
+                                }
+                                LibrarySort.entries.forEach { sort ->
+                                    FilterChip(
+                                        selected = librarySort == sort,
+                                        onClick = { librarySort = sort },
+                                        label = { Text(sort.label) }
+                                    )
+                                }
+                            }
                         }
                     }
-                    items(localLibrary, key = { "local-" + it.uriString }) { item ->
-                        LocalMediaCard(item = item, onPlay = { playLocalItem(item) })
+                    groupedLibrary.forEach { (folder, itemsInFolder) ->
+                        item(
+                            key = "folder-$folder",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(top = 6.dp)
+                            ) {
+                                Icon(
+                                    AppIcons.Folder,
+                                    contentDescription = null,
+                                    tint = VeloGold,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = folder,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${itemsInFolder.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VeloGold
+                                )
+                            }
+                        }
+                        gridItems(itemsInFolder, key = { "local-" + it.uriString }) { item ->
+                            if (libraryViewMode == LibraryViewMode.GRID) {
+                                LocalMediaGridCard(item = item, onPlay = { playLocalItem(item) })
+                            } else {
+                                LocalMediaCard(item = item, onPlay = { playLocalItem(item) })
+                            }
+                        }
+                    }
+                    if (visibleLibrary.isEmpty()) {
+                        item(
+                            key = "library-empty",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            Text(
+                                text = "لا توجد نتائج مطابقة في المكتبة",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -634,32 +797,183 @@ private fun DownloadTaskCard(
     }
 }
 
+/** In-memory thumbnail cache so scrolling the library stays smooth. */
+private object ThumbnailCache {
+    val cache = LruCache<String, Bitmap>(120)
+}
+
+@Composable
+private fun rememberLocalThumbnail(item: LocalMediaItem): Bitmap? {
+    val context = LocalContext.current
+    val state = produceState<Bitmap?>(
+        initialValue = ThumbnailCache.cache.get(item.uriString),
+        item.uriString
+    ) {
+        if (value == null) {
+            val loaded = withContext(Dispatchers.IO) { loadLocalThumbnail(context, item) }
+            if (loaded != null) ThumbnailCache.cache.put(item.uriString, loaded)
+            value = loaded
+        }
+    }
+    return state.value
+}
+
+private fun loadLocalThumbnail(context: Context, item: LocalMediaItem): Bitmap? {
+    val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return null
+    // Fast path: MediaStore / DocumentsProvider thumbnail (Android 10+).
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        runCatching {
+            context.contentResolver.loadThumbnail(uri, Size(640, 360), null)
+        }.getOrNull()?.let { return it }
+    }
+    // Fallback: extract a frame (video) or embedded cover (audio).
+    val retriever = MediaMetadataRetriever()
+    return try {
+        if (uri.scheme == "file") {
+            retriever.setDataSource(uri.path)
+        } else {
+            retriever.setDataSource(context, uri)
+        }
+        if (item.isAudio) {
+            retriever.embeddedPicture?.let { bytes ->
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        } else {
+            retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+        }
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+@Composable
+private fun LocalThumbnail(item: LocalMediaItem, modifier: Modifier = Modifier) {
+    val bitmap = rememberLocalThumbnail(item)
+    Box(
+        modifier = modifier
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF23232B), Color(0xFF141418))
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            androidx.compose.foundation.Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = if (item.isAudio) AppIcons.Music else AppIcons.Video,
+                contentDescription = null,
+                tint = VeloGold,
+                modifier = Modifier.size(34.dp)
+            )
+        }
+        // Play badge
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(38.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(Color.Black.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Rounded.PlayArrow,
+                contentDescription = "تشغيل",
+                tint = Color.White,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        if (item.durationMs > 0L) {
+            Text(
+                text = formatDuration(item.durationMs / 1000L),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LocalMediaGridCard(item: LocalMediaItem, onPlay: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onPlay() }
+    ) {
+        Column {
+            LocalThumbnail(
+                item = item,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+            )
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = listOf(
+                        if (item.sizeBytes > 0L) formatBytes(item.sizeBytes) else "",
+                        if (item.isAudio) "صوت" else "فيديو"
+                    ).filter { it.isNotBlank() }.joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun LocalMediaCard(item: LocalMediaItem, onPlay: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onPlay() }
     ) {
         Row(
-            modifier = Modifier.padding(13.dp),
+            modifier = Modifier.padding(10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
+            LocalThumbnail(
+                item = item,
                 modifier = Modifier
-                    .size(width = 82.dp, height = 54.dp)
+                    .size(width = 118.dp, height = 66.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.background),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (item.isAudio) AppIcons.Music else AppIcons.Video,
-                    contentDescription = null,
-                    tint = VeloGold
-                )
-            }
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -674,7 +988,7 @@ private fun LocalMediaCard(item: LocalMediaItem, onPlay: () -> Unit) {
                 Text(
                     text = listOf(
                         if (item.sizeBytes > 0L) formatBytes(item.sizeBytes) else "",
-                        item.folderLabel
+                        item.folderLabel.substringAfterLast('/')
                     ).filter { it.isNotBlank() }.joinToString(" • "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

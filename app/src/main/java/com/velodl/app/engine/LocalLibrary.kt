@@ -74,7 +74,8 @@ object LocalLibrary {
             MediaStore.MediaColumns.MIME_TYPE,
             MediaStore.MediaColumns.SIZE,
             MediaStore.MediaColumns.DATE_MODIFIED,
-            MediaStore.MediaColumns.RELATIVE_PATH
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.DURATION
         )
         runCatching {
             context.contentResolver.query(
@@ -90,6 +91,7 @@ object LocalLibrary {
                 val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
                 val dateIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
                 val pathIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                val durIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DURATION)
                 while (cursor.moveToNext()) {
                     val name = cursor.getString(nameIdx) ?: continue
                     val ext = name.substringAfterLast('.', "").lowercase()
@@ -105,7 +107,8 @@ object LocalLibrary {
                         mimeType = mime,
                         sizeBytes = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L,
                         modifiedAt = if (dateIdx >= 0) cursor.getLong(dateIdx) * 1000L else 0L,
-                        folderLabel = if (pathIdx >= 0) cursor.getString(pathIdx)?.trimEnd('/') ?: "" else ""
+                        folderLabel = if (pathIdx >= 0) cursor.getString(pathIdx)?.trimEnd('/') ?: "" else "",
+                        durationMs = if (durIdx >= 0 && !cursor.isNull(durIdx)) cursor.getLong(durIdx) else 0L
                     )
                 }
             }
@@ -143,7 +146,7 @@ object LocalLibrary {
         runCatching {
             val treeUri = Uri.parse(treeUriString)
             val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-            collectTreeChildren(context, treeUri, rootDocId, depth = 0, items)
+            collectTreeChildren(context, treeUri, rootDocId, depth = 0, items, folderName = "مجلد مختار")
         }
         return items.sortedByDescending { it.modifiedAt }
     }
@@ -153,7 +156,8 @@ object LocalLibrary {
         treeUri: Uri,
         parentDocId: String,
         depth: Int,
-        out: MutableList<LocalMediaItem>
+        out: MutableList<LocalMediaItem>,
+        folderName: String
     ) {
         if (depth > 4 || out.size >= 500) return
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
@@ -171,7 +175,7 @@ object LocalLibrary {
                     val name = cursor.getString(1) ?: continue
                     val mime = cursor.getString(2) ?: ""
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        collectTreeChildren(context, treeUri, docId, depth + 1, out)
+                        collectTreeChildren(context, treeUri, docId, depth + 1, out, folderName = name)
                     } else {
                         val ext = name.substringAfterLast('.', "").lowercase()
                         val resolvedMime = mime.ifBlank { mimeForExtension(ext) }
@@ -185,13 +189,34 @@ object LocalLibrary {
                                 mimeType = resolvedMime,
                                 sizeBytes = if (cursor.isNull(3)) 0L else cursor.getLong(3),
                                 modifiedAt = if (cursor.isNull(4)) 0L else cursor.getLong(4),
-                                folderLabel = "مجلد مختار"
+                                folderLabel = folderName
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Merges the download-folder scan with the picked-folder scan without
+     * duplicates: the same file reachable through both (e.g. the user picked
+     * Downloads/VeloDL itself) appears once. Identity is name + size, which
+     * is stable across MediaStore and SAF URIs for the same file. The
+     * download-folder entry wins because it carries the real channel path.
+     */
+    fun mergeLibrary(
+        fromDownloads: List<LocalMediaItem>,
+        fromPicked: List<LocalMediaItem>
+    ): List<LocalMediaItem> {
+        fun key(item: LocalMediaItem) =
+            item.name.trim().lowercase() + "|" + item.sizeBytes
+        val seen = HashSet<String>()
+        val merged = ArrayList<LocalMediaItem>(fromDownloads.size + fromPicked.size)
+        for (item in fromDownloads + fromPicked) {
+            if (seen.add(key(item))) merged += item
+        }
+        return merged.sortedByDescending { it.modifiedAt }
     }
 
     /** Describes a single file the user picked with "الدخول إلى الملفات". */
