@@ -483,6 +483,11 @@ class YtDlpEngine(private val context: Context) {
         request.addOption("--newline")
         request.addOption("--print", "after_move:${PATH_MARKER}%(filepath)s")
         request.addOption("-N", config.concurrentFragments.coerceIn(1, 8).toString())
+        // Resume partial .part files in the per-task staging dir (retry / auto-resume after app death).
+        request.addOption("--continue")
+        if (config.speedLimitKBps > 0) {
+            request.addOption("--limit-rate", "${config.speedLimitKBps}K")
+        }
 
         if (config.downloadPlaylist) {
             request.addOption("--yes-playlist")

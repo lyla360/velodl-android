@@ -36,8 +36,9 @@ class HistoryRepository(context: Context) {
                     task.status == DownloadStatus.QUEUED
                 ) {
                     task.copy(
-                        status = DownloadStatus.CANCELED,
-                        statusLine = "توقف التحميل عند إغلاق التطبيق"
+                        status = DownloadStatus.PAUSED,
+                        autoResume = true,
+                        statusLine = "توقف عند إغلاق التطبيق — سيُستأنف تلقائياً"
                     )
                 } else {
                     task

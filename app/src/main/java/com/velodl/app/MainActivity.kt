@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,8 +39,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -49,6 +53,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -63,6 +68,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
@@ -271,6 +279,14 @@ private fun VeloDLRootScreen(
     val ytDlpVersion by viewModel.ytDlpVersion.collectAsStateWithLifecycle()
     val isUpdatingEngine by viewModel.isUpdatingEngine.collectAsStateWithLifecycle()
     val isConvertingAudio by viewModel.isConvertingAudio.collectAsStateWithLifecycle()
+    val appUpdate by viewModel.appUpdate.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+
+    // Silent app-update check once per launch (GitHub Releases); dialog appears if newer.
+    LaunchedEffect(Unit) {
+        viewModel.checkForAppUpdate(manual = false)
+    }
 
     // Exact 3-Tab Snaptube Bottom Navigation: Download (0) | Play (1) | Settings (2)
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -340,20 +356,26 @@ private fun VeloDLRootScreen(
                         val navColors = NavigationBarItemDefaults.colors(
                             selectedIconColor = VeloGold,
                             selectedTextColor = MaterialTheme.colorScheme.onBackground,
-                            indicatorColor = Color.Transparent,
+                            indicatorColor = VeloGold.copy(alpha = 0.18f),
                             unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         NavigationBarItem(
                             selected = selectedTab == 0,
-                            onClick = { selectedTab = 0 },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedTab = 0
+                            },
                             colors = navColors,
                             icon = { Icon(Icons.Rounded.Search, contentDescription = "تحميل") },
                             label = { Text("تحميل") }
                         )
                         NavigationBarItem(
                             selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedTab = 1
+                            },
                             colors = navColors,
                             icon = {
                                 BadgedBox(
@@ -365,14 +387,17 @@ private fun VeloDLRootScreen(
                                         }
                                     }
                                 ) {
-                                    Icon(AppIcons.VideoLibrary, contentDescription = "تشغيل")
+                                    Icon(AppIcons.VideoLibrary, contentDescription = "المكتبة")
                                 }
                             },
-                            label = { Text("تشغيل") }
+                            label = { Text("المكتبة") }
                         )
                         NavigationBarItem(
                             selected = selectedTab == 2,
-                            onClick = { selectedTab = 2 },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedTab = 2
+                            },
                             colors = navColors,
                             icon = { Icon(Icons.Rounded.Settings, contentDescription = "الإعدادات") },
                             label = { Text("الإعدادات") }
@@ -415,7 +440,14 @@ private fun VeloDLRootScreen(
             )
 
             // Overlay Downloads / Settings cleanly on top so WebView state & scroll position stay intact!
-            if (selectedTab == 1) {
+            // AnimatedVisibility gives a soft crossfade+rise between tabs while Home/WebView underneath
+            // stays composed (never disposed) the whole time.
+            AnimatedVisibility(
+                visible = selectedTab == 1,
+                enter = fadeIn() + slideInVertically(initialOffsetY = { it / 14 }),
+                exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 14 }),
+                modifier = Modifier.fillMaxSize()
+            ) {
                 Surface(
                     color = MaterialTheme.colorScheme.background,
                     modifier = Modifier.fillMaxSize()
@@ -426,7 +458,13 @@ private fun VeloDLRootScreen(
                         onBack = { selectedTab = 0 }
                     )
                 }
-            } else if (selectedTab == 2) {
+            }
+            AnimatedVisibility(
+                visible = selectedTab == 2,
+                enter = fadeIn() + slideInVertically(initialOffsetY = { it / 14 }),
+                exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 14 }),
+                modifier = Modifier.fillMaxSize()
+            ) {
                 Surface(
                     color = MaterialTheme.colorScheme.background,
                     modifier = Modifier.fillMaxSize()
@@ -525,6 +563,10 @@ private fun VeloDLRootScreen(
                     }
                 }
             }
+            // First-run onboarding (3 pages, remembered in settings)
+            if (!settings.onboardingSeen) {
+                OnboardingOverlay(onFinish = viewModel::setOnboardingSeen)
+            }
         }
     }
 
@@ -561,4 +603,121 @@ private fun VeloDLRootScreen(
         viewModel = viewModel,
         onDismiss = { showVaultSheet = false }
     )
+
+    // App update available (checked silently on launch / manually from Settings)
+    appUpdate?.let { info ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissAppUpdate,
+            title = { Text("تحديث جديد متوفر") },
+            text = { Text("النسخة ${info.latestVersion} من VeloDL جاهزة للتنزيل.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(info.releaseUrl))
+                            )
+                        }
+                        viewModel.dismissAppUpdate()
+                    }
+                ) { Text("تنزيل النسخة الجديدة") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissAppUpdate) { Text("لاحقاً") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun OnboardingOverlay(onFinish: () -> Unit) {
+    var page by remember { mutableIntStateOf(0) }
+    val pages = listOf(
+        Triple(
+            AppIcons.Download,
+            "أهلاً بك في VeloDL",
+            "حمّل الفيديو والصوت من أي موقع بجودة تصل إلى 4K، مع مجلدات منظمة حسب القناة وقوائم التشغيل."
+        ),
+        Triple(
+            AppIcons.Browser,
+            "تصفح وحمّل بنقرة واحدة",
+            "يوتيوب وتيك توك وإنستغرام يعملون داخل التطبيق كتطبيقات حقيقية. اضغط زر التحميل الذهبي واختر الجودة."
+        ),
+        Triple(
+            AppIcons.Overlay,
+            "لا يفوتك أي تحميل",
+            "فعّل الفقاعة العائمة للتحميل السريع من أي تطبيق آخر — والتحميلات تتوقف وتُستأنف تلقائياً مع Wi-Fi وحتى بعد إغلاق التطبيق."
+        )
+    )
+    val (icon, title, body) = pages[page]
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .size(104.dp)
+                    .clip(CircleShape)
+                    .background(VeloGold.copy(alpha = 0.15f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = VeloGold,
+                    modifier = Modifier.size(52.dp)
+                )
+            }
+            Spacer(Modifier.height(26.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp)
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pages.indices.forEach { i ->
+                    Box(
+                        modifier = Modifier
+                            .size(if (i == page) 22.dp else 8.dp, 8.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(
+                                if (i == page) VeloGold
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            )
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onFinish) { Text("تخطي") }
+                Button(
+                    onClick = { if (page < pages.lastIndex) page++ else onFinish() }
+                ) {
+                    Text(if (page < pages.lastIndex) "التالي" else "ابدأ الآن")
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+    }
 }

@@ -1,5 +1,7 @@
 package com.velodl.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,7 +67,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.velodl.app.BuildConfig
@@ -104,10 +112,17 @@ fun SettingsScreen(
     var expandDownloadPrefs by remember { mutableStateOf(false) }
     var expandThemePrefs by remember { mutableStateOf(false) }
 
+    val columnScroll = rememberScrollState()
+    val settingsScope = rememberCoroutineScope()
+    val sectionOffsets = remember { mutableMapOf<String, Int>() }
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+    val isCheckingForUpdate by viewModel.isCheckingForUpdate.collectAsState()
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(columnScroll)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
@@ -176,8 +191,28 @@ fun SettingsScreen(
             }
         }
 
+        // Quick-jump chips: scroll the long settings column straight to a section.
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("عام", "أدوات التحميل", "المحرك والتطبيقات المدمجة", "التنظيم الذكي", "معلومات").forEach { sectionTitle ->
+                AssistChip(
+                    onClick = {
+                        val target = (sectionOffsets[sectionTitle] ?: 0).coerceAtLeast(0)
+                        settingsScope.launch { columnScroll.animateScrollTo(target) }
+                    },
+                    label = { Text(sectionTitle) }
+                )
+            }
+        }
+
         // 1. General (Matches Snaptube Screenshot 2)
-        SettingsGroupSection(title = "عام", subtitle = "التحميل، Wi-Fi، الجودة والمظهر") {
+        SettingsGroupSection(
+            title = "عام",
+            subtitle = "التحميل، Wi-Fi، الجودة والمظهر",
+            modifier = Modifier.onPlaced { sectionOffsets["عام"] = it.positionInParent().y.toInt() }
+        ) {
             SettingsToggleRow(
                 icon = AppIcons.Overlay,
                 title = "العرض فوق التطبيقات (Display over app)",
@@ -297,6 +332,17 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    Text("حد سرعة التحميل", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0, 100, 512, 1024, 2048, 5120).forEach { kbps ->
+                            val label = if (kbps == 0) "بلا حد" else if (kbps < 1024) "${kbps}K" else "${kbps / 1024}M"
+                            FilterChip(
+                                selected = settings.speedLimitKBps == kbps,
+                                onClick = { viewModel.updateSpeedLimitKBps(kbps) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
                     SwitchSettingRow(
                         title = "تضمين البيانات الوصفية (Metadata)",
                         checked = settings.embedMetadata,
@@ -383,7 +429,11 @@ fun SettingsScreen(
         }
 
         // 2. Download Tools (Matches Snaptube Screenshot 2!)
-        SettingsGroupSection(title = "أدوات التحميل", subtitle = "واتساب، الخزنة، التحويل وقوائم التشغيل") {
+        SettingsGroupSection(
+            title = "أدوات التحميل",
+            subtitle = "واتساب، الخزنة، التحويل وقوائم التشغيل",
+            modifier = Modifier.onPlaced { sectionOffsets["أدوات التحميل"] = it.positionInParent().y.toInt() }
+        ) {
             SettingsActionRow(
                 icon = AppIcons.Download,
                 title = "حافظ حالات واتساب (WhatsApp status saver)",
@@ -414,7 +464,11 @@ fun SettingsScreen(
         }
 
         // 3. Engine & Embedded PWA Browser
-        SettingsGroupSection(title = "المحرك والتطبيقات المدمجة", subtitle = "yt-dlp، حجب الإعلانات والكوكيز") {
+        SettingsGroupSection(
+            title = "المحرك والتطبيقات المدمجة",
+            subtitle = "yt-dlp، حجب الإعلانات والكوكيز",
+            modifier = Modifier.onPlaced { sectionOffsets["المحرك والتطبيقات المدمجة"] = it.positionInParent().y.toInt() }
+        ) {
             SettingsToggleRow(
                 icon = AppIcons.Shield,
                 title = "حاجب الإعلانات في التطبيقات المدمجة",
@@ -494,7 +548,11 @@ fun SettingsScreen(
         }
 
         // 4. Smart Organize (v3.2): clipboard detection, dedupe archive, channel folders, storage
-        SettingsGroupSection(title = "التنظيم الذكي", subtitle = "كشف الروابط، منع التكرار، المجلدات والتخزين") {
+        SettingsGroupSection(
+            title = "التنظيم الذكي",
+            subtitle = "كشف الروابط، منع التكرار، المجلدات والتخزين",
+            modifier = Modifier.onPlaced { sectionOffsets["التنظيم الذكي"] = it.positionInParent().y.toInt() }
+        ) {
             SettingsToggleRow(
                 icon = AppIcons.Paste,
                 title = "كشف الروابط في الحافظة",
@@ -523,19 +581,40 @@ fun SettingsScreen(
         }
 
         // 5. Info
-        SettingsGroupSection(title = "معلومات", subtitle = "مسار الحفظ وحول التطبيق") {
+        SettingsGroupSection(
+            title = "معلومات",
+            subtitle = "مسار الحفظ وحول التطبيق",
+            modifier = Modifier.onPlaced { sectionOffsets["معلومات"] = it.positionInParent().y.toInt() }
+        ) {
             SettingsActionRow(
                 icon = AppIcons.Folder,
                 title = "مسار الحفظ",
-                subtitle = "${viewModel.getOutputPathDisplay()} (MediaStore)",
-                onClick = {}
+                subtitle = "${viewModel.getOutputPathDisplay()} (MediaStore) — اضغط لنسخ المسار",
+                onClick = {
+                    clipboard.setText(AnnotatedString(viewModel.getOutputPathDisplay()))
+                    viewModel.showMessage("تم نسخ مسار الحفظ")
+                }
+            )
+            SettingsDivider()
+            SettingsActionRow(
+                icon = Icons.Rounded.Refresh,
+                title = "فحص التحديثات",
+                subtitle = if (isCheckingForUpdate) "جاري التحقق من GitHub..."
+                else "الإصدار الحالي ${BuildConfig.VERSION_NAME} — اضغط للتحقق من نسخة أحدث",
+                onClick = { viewModel.checkForAppUpdate(manual = true) }
             )
             SettingsDivider()
             SettingsActionRow(
                 icon = AppIcons.Shield,
                 title = "حول التطبيق (VeloDL)",
-                subtitle = "الإصدار ${BuildConfig.VERSION_NAME} • مفتوح المصدر بدون إعلانات",
-                onClick = {}
+                subtitle = "الإصدار ${BuildConfig.VERSION_NAME} • مفتوح المصدر بدون إعلانات — اضغط لفتح المستودع",
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/lyla360/velodl-android"))
+                        )
+                    }
+                }
             )
         }
 
@@ -579,9 +658,10 @@ fun SettingsScreen(
 private fun SettingsGroupSection(
     title: String,
     subtitle: String? = null,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),

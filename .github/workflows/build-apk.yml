@@ -38,6 +38,9 @@ jobs:
             echo "VELODL_KEYSTORE_FILE=$GITHUB_WORKSPACE/velodl-release.jks" >> "$GITHUB_ENV"
           fi
 
+      - name: Run Unit Tests
+        run: gradle testReleaseUnitTest --stacktrace
+
       - name: Build Release APKs (Signed with Permanent Keystore + R8)
         env:
           VELODL_KEYSTORE_PASSWORD: ${{ secrets.VELODL_KEYSTORE_PASSWORD }}

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ Splash Screen: obsidian background + single-vector VeloDL icon.
+     (A layer-list/adaptive icon cannot be a splash animated icon — the merged
+     ic_launcher_full vector is used, same lesson as the v3.6.0 Settings crash.) -->
+<resources>
+    <style name="Theme.VeloDL" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowSplashScreenBackground">#121214</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_full</item>
+        <item name="android:windowSplashScreenAnimationDuration">400</item>
+    </style>
+</resources>

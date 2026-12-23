@@ -44,6 +44,7 @@ class DownloadManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val pausingForWifiIds = ConcurrentHashMap.newKeySet<String>()
+    private val manualPauseIds = ConcurrentHashMap.newKeySet<String>()
     private val policyMutex = Mutex()
 
     // Dynamic concurrency limiter (supports live changes from Settings; 0 = unlimited)
@@ -61,6 +62,13 @@ class DownloadManager(
     init {
         observeSettings()
         registerNetworkMonitor()
+        // Auto-resume downloads that were interrupted by app death (marked PAUSED+autoResume
+        // by HistoryRepository on load). Staging is per-task, so yt-dlp reuses the .part file.
+        scope.launch {
+            tasks.value
+                .filter { it.status == DownloadStatus.PAUSED && it.autoResume }
+                .forEach { retryDownload(it) }
+        }
     }
 
     private fun observeSettings() {
@@ -318,11 +326,13 @@ class DownloadManager(
 
     fun retryDownload(task: DownloadTask) {
         pausingForWifiIds.remove(task.id)
+        manualPauseIds.remove(task.id)
+        val wasPaused = task.status == DownloadStatus.PAUSED
         val resetTask = task.copy(
             status = DownloadStatus.QUEUED,
-            progress = 0f,
+            progress = if (wasPaused) task.progress else 0f,
             etaSeconds = -1L,
-            statusLine = "إعادة المحاولة...",
+            statusLine = if (wasPaused) "استئناف التحميل..." else "إعادة المحاولة...",
             errorMessage = null,
             fullErrorLog = null
         )
@@ -350,6 +360,39 @@ class DownloadManager(
             .filter { it.status == DownloadStatus.WAITING_WIFI }
             .map { it.id }
         (activeIds + waitingIds).distinct().forEach { cancelDownload(it) }
+    }
+
+    /** Manual pause: keeps the partial file in the per-task staging dir so resume continues it. */
+    fun pauseDownload(taskId: String) {
+        manualPauseIds.add(taskId)
+        pausingForWifiIds.remove(taskId)
+        engine.cancel(taskId)
+        activeJobs.remove(taskId)?.cancel()
+        scope.launch {
+            historyRepository.updateTask(taskId) {
+                it.copy(
+                    status = DownloadStatus.PAUSED,
+                    autoResume = false,
+                    etaSeconds = -1L,
+                    statusLine = "متوقف مؤقتاً — اضغط «استئناف» للمتابعة"
+                )
+            }
+            stopServiceIfIdle()
+        }
+    }
+
+    fun pauseAllActive() {
+        val ids = (activeJobs.keys.toList() +
+            tasks.value.filter {
+                it.status == DownloadStatus.WAITING_WIFI || it.status == DownloadStatus.QUEUED
+            }.map { it.id }).distinct()
+        ids.forEach { pauseDownload(it) }
+    }
+
+    fun resumeAllPaused() {
+        tasks.value
+            .filter { it.status == DownloadStatus.PAUSED }
+            .forEach { retryDownload(it) }
     }
 
     fun deleteTask(taskId: String, deleteFile: Boolean = false) {
@@ -428,7 +471,8 @@ class DownloadManager(
                     concurrentFragments = freshSettings.concurrentFragments,
                     youtubeClient = freshSettings.youtubeClient,
                     preventRedownload = freshSettings.preventRedownload,
-                    organizeByChannel = freshSettings.organizeByChannel
+                    organizeByChannel = freshSettings.organizeByChannel,
+                    speedLimitKBps = freshSettings.speedLimitKBps
                 )
 
                 val useDedicatedTikTok = TikTokNoWatermarkEngine.isTikTokUrl(mergedConfig.url) &&
@@ -454,7 +498,8 @@ class DownloadManager(
                     scope.launch {
                         historyRepository.updateTask(taskId) { current ->
                             if (current.status == DownloadStatus.WAITING_WIFI ||
-                                current.status == DownloadStatus.CANCELED
+                                current.status == DownloadStatus.CANCELED ||
+                                current.status == DownloadStatus.PAUSED
                             ) {
                                 current
                             } else {
@@ -545,7 +590,16 @@ class DownloadManager(
                             error is TikTokNoWatermarkEngine.WifiRequiredException ||
                             tasks.value.firstOrNull { it.id == taskId }?.status == DownloadStatus.WAITING_WIFI
                         val currentStatus = tasks.value.firstOrNull { it.id == taskId }?.status
-                        if (error is AlreadyDownloadedException && currentStatus != DownloadStatus.CANCELED) {
+                        if (manualPauseIds.remove(taskId)) {
+                            historyRepository.updateTask(taskId) {
+                                it.copy(
+                                    status = DownloadStatus.PAUSED,
+                                    autoResume = false,
+                                    etaSeconds = -1L,
+                                    statusLine = "متوقف مؤقتاً — اضغط «استئناف» للمتابعة"
+                                )
+                            }
+                        } else if (error is AlreadyDownloadedException && currentStatus != DownloadStatus.CANCELED) {
                             // Archive hit: not a failure — complete the task pointing at the existing file.
                             val targetUrl = initialTask.url.trim().trimEnd('/')
                             val existing = tasks.value
@@ -588,7 +642,16 @@ class DownloadManager(
         } catch (_: CancellationException) {
             val wasPausedForWifi = pausingForWifiIds.remove(taskId) ||
                 tasks.value.firstOrNull { it.id == taskId }?.status == DownloadStatus.WAITING_WIFI
-            if (wasPausedForWifi) {
+            if (manualPauseIds.remove(taskId)) {
+                historyRepository.updateTask(taskId) {
+                    it.copy(
+                        status = DownloadStatus.PAUSED,
+                        autoResume = false,
+                        etaSeconds = -1L,
+                        statusLine = "متوقف مؤقتاً — اضغط «استئناف» للمتابعة"
+                    )
+                }
+            } else if (wasPausedForWifi) {
                 markWaitingForWifi(taskId)
             } else {
                 historyRepository.updateTask(taskId) {

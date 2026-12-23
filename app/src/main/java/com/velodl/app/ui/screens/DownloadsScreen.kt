@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
-import android.widget.Toast
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -85,7 +84,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -173,7 +175,7 @@ fun DownloadsScreen(
             if (item != null) {
                 playLocalItem(item)
             } else {
-                Toast.makeText(context, "تعذر قراءة هذا الملف", Toast.LENGTH_SHORT).show()
+                viewModel.showMessage("تعذر قراءة هذا الملف")
             }
         }
     }
@@ -204,7 +206,8 @@ fun DownloadsScreen(
                     it.status == DownloadStatus.WAITING_WIFI ||
                     it.status == DownloadStatus.FETCHING ||
                     it.status == DownloadStatus.DOWNLOADING ||
-                    it.status == DownloadStatus.MERGING
+                    it.status == DownloadStatus.MERGING ||
+                    it.status == DownloadStatus.PAUSED
             }
             FilesFilter.VIDEO -> tasks.filter { it.mediaType == MediaType.VIDEO }
             FilesFilter.AUDIO -> tasks.filter { it.mediaType == MediaType.AUDIO }
@@ -239,6 +242,16 @@ fun DownloadsScreen(
             it.status == DownloadStatus.FAILED ||
             it.status == DownloadStatus.CANCELED
     }
+
+    val hasActiveDownloads = tasks.any {
+        it.status == DownloadStatus.QUEUED ||
+            it.status == DownloadStatus.WAITING_WIFI ||
+            it.status == DownloadStatus.FETCHING ||
+            it.status == DownloadStatus.DOWNLOADING ||
+            it.status == DownloadStatus.MERGING
+    }
+    val hasPausedDownloads = tasks.any { it.status == DownloadStatus.PAUSED }
+    val haptic = LocalHapticFeedback.current
 
     Column(modifier = modifier.fillMaxSize()) {
         // Minimalist Snaptube Header with clear Back arrow
@@ -281,6 +294,41 @@ fun DownloadsScreen(
             if (hasFinished) {
                 TextButton(onClick = viewModel::clearFinishedTasks) {
                     Text("مسح المكتمل", color = VeloGold)
+                }
+            }
+        }
+
+        // Pause-all / resume-all controls (only when relevant)
+        if (hasActiveDownloads || hasPausedDownloads) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (hasActiveDownloads) {
+                    AssistChip(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.pauseAllDownloads()
+                        },
+                        label = { Text("إيقاف الكل مؤقتاً") },
+                        leadingIcon = {
+                            Icon(AppIcons.Pause, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
+                        }
+                    )
+                }
+                if (hasPausedDownloads) {
+                    AssistChip(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.resumeAllDownloads()
+                        },
+                        label = { Text("استئناف الكل") },
+                        leadingIcon = {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
+                        }
+                    )
                 }
             }
         }
@@ -377,9 +425,12 @@ fun DownloadsScreen(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(
-                    if (libraryViewMode == LibraryViewMode.GRID) 2 else 1
-                ),
+                // Adaptive grid: 2 large cards on phones, more columns on tablets/landscape/foldables.
+                columns = if (libraryViewMode == LibraryViewMode.GRID) {
+                    GridCells.Adaptive(158.dp)
+                } else {
+                    GridCells.Fixed(1)
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -395,6 +446,7 @@ fun DownloadsScreen(
                     DownloadTaskCard(
                         task = task,
                         onCancel = { viewModel.cancelDownload(task.id) },
+                        onPause = { viewModel.pauseDownload(task.id) },
                         onRetry = { viewModel.retryDownload(task) },
                         onDelete = { viewModel.deleteTask(task.id, deleteFile = false) },
                         onMoveToVault = { viewModel.moveTaskToVault(task) },
@@ -405,7 +457,7 @@ fun DownloadsScreen(
                                 VideoPlayerActivity.launch(context, task.outputUri, task.outputPath, task.title)
                             }
                         },
-                        onShare = { shareMediaFile(context, task) },
+                        onShare = { shareMediaFile(context, task) { viewModel.showMessage(it) } },
                         onInspectError = { inspectedErrorTask = task },
                         isMissing = task.id in missingTaskIds
                     )
@@ -552,7 +604,7 @@ fun DownloadsScreen(
             text = {
                 Column {
                     TextButton(onClick = { menuItem = null; playLocalItem(item) }) { Text("تشغيل") }
-                    TextButton(onClick = { menuItem = null; shareLocalItem(context, item) }) { Text("مشاركة") }
+                    TextButton(onClick = { menuItem = null; shareLocalItem(context, item) { viewModel.showMessage(it) } }) { Text("مشاركة") }
                     TextButton(onClick = { menuItem = null; renameTarget = item }) { Text("إعادة تسمية") }
                     TextButton(onClick = { menuItem = null; deleteTarget = item }) {
                         Text("حذف من الهاتف", color = MaterialTheme.colorScheme.error)
@@ -587,11 +639,9 @@ fun DownloadsScreen(
                         val ok = withContext(Dispatchers.IO) {
                             LocalLibrary.renameItem(context, item, draft)
                         }
-                        Toast.makeText(
-                            context,
-                            if (ok) "تمت إعادة التسمية" else "تعذر إعادة التسمية — الملف محمي أو الاسم مستعمل",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        viewModel.showMessage(
+                            if (ok) "تمت إعادة التسمية" else "تعذر إعادة التسمية — الملف محمي أو الاسم مستعمل"
+                        )
                         if (ok) viewModel.refreshLocalLibrary()
                     }
                 }) { Text("حفظ الاسم") }
@@ -614,11 +664,9 @@ fun DownloadsScreen(
                         val ok = withContext(Dispatchers.IO) {
                             LocalLibrary.deleteItem(context, item)
                         }
-                        Toast.makeText(
-                            context,
-                            if (ok) "تم حذف الملف" else "تعذر حذف الملف — أندرويد رفض الحذف",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        viewModel.showMessage(
+                            if (ok) "تم حذف الملف" else "تعذر حذف الملف — أندرويد رفض الحذف"
+                        )
                         if (ok) viewModel.refreshLocalLibrary()
                     }
                 }) { Text("حذف نهائياً") }
@@ -651,7 +699,7 @@ fun DownloadsScreen(
             confirmButton = {
                 Button(onClick = {
                     clipboard.setText(AnnotatedString(fullLog))
-                    Toast.makeText(context, "تم نسخ سجل الخطأ", Toast.LENGTH_SHORT).show()
+                    viewModel.showMessage("تم نسخ سجل الخطأ")
                     inspectedErrorTask = null
                 }) {
                     Text("نسخ الخطأ")
@@ -670,6 +718,7 @@ fun DownloadsScreen(
 private fun DownloadTaskCard(
     task: DownloadTask,
     onCancel: () -> Unit,
+    onPause: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit,
     onMoveToVault: () -> Unit,
@@ -710,6 +759,8 @@ private fun DownloadTaskCard(
                             model = task.thumbnailUrl,
                             contentDescription = task.title,
                             contentScale = ContentScale.Crop,
+                            placeholder = ColorPainter(MaterialTheme.colorScheme.surfaceVariant),
+                            error = ColorPainter(MaterialTheme.colorScheme.surfaceVariant),
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -861,6 +912,7 @@ private fun DownloadTaskCard(
                         text = when (task.status) {
                             DownloadStatus.COMPLETED -> if (isMissing) "الملف غير موجود" else "مكتمل"
                             DownloadStatus.WAITING_WIFI -> "بانتظار Wi-Fi"
+                            DownloadStatus.PAUSED -> "متوقف مؤقتاً"
                             DownloadStatus.FAILED -> "فشل"
                             DownloadStatus.CANCELED -> "ملغي"
                             else -> ""
@@ -913,8 +965,18 @@ private fun DownloadTaskCard(
                                     }
                                 )
                             }
-                            IconButton(onClick = onRetry) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "إعادة المحاولة")
+                            if (task.status == DownloadStatus.PAUSED) {
+                                IconButton(onClick = onRetry) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "استئناف التحميل")
+                                }
+                            } else if (isActive) {
+                                IconButton(onClick = onPause) {
+                                    Icon(AppIcons.Pause, contentDescription = "إيقاف مؤقت")
+                                }
+                            } else {
+                                IconButton(onClick = onRetry) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = "إعادة المحاولة")
+                                }
                             }
                         }
                         IconButton(onClick = onDelete) {
@@ -1158,10 +1220,10 @@ private fun resolveTaskUriAndMime(context: Context, task: DownloadTask): Pair<Ur
     return null
 }
 
-private fun openMediaFile(context: Context, task: DownloadTask) {
+private fun openMediaFile(context: Context, task: DownloadTask, notify: (String) -> Unit = {}) {
     val pair = runCatching { resolveTaskUriAndMime(context, task) }.getOrNull()
     if (pair == null) {
-        Toast.makeText(context, "الملف غير موجود في Downloads/VeloDL", Toast.LENGTH_SHORT).show()
+        notify("الملف غير موجود في Downloads/VeloDL")
         return
     }
     runCatching {
@@ -1171,14 +1233,14 @@ private fun openMediaFile(context: Context, task: DownloadTask) {
         }
         context.startActivity(Intent.createChooser(intent, "فتح الملف باستخدام"))
     }.onFailure {
-        Toast.makeText(context, "لا يوجد مشغل مناسب لفتح هذا الملف", Toast.LENGTH_SHORT).show()
+        notify("لا يوجد مشغل مناسب لفتح هذا الملف")
     }
 }
 
-private fun shareMediaFile(context: Context, task: DownloadTask) {
+private fun shareMediaFile(context: Context, task: DownloadTask, notify: (String) -> Unit = {}) {
     val pair = runCatching { resolveTaskUriAndMime(context, task) }.getOrNull()
     if (pair == null) {
-        Toast.makeText(context, "الملف غير موجود", Toast.LENGTH_SHORT).show()
+        notify("الملف غير موجود")
         return
     }
     runCatching {
@@ -1192,7 +1254,7 @@ private fun shareMediaFile(context: Context, task: DownloadTask) {
 }
 
 
-private fun shareLocalItem(context: Context, item: LocalMediaItem) {
+private fun shareLocalItem(context: Context, item: LocalMediaItem, notify: (String) -> Unit = {}) {
     val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return
     val shareUri = if (uri.scheme == "file") {
         val file = uri.path?.let { File(it) } ?: return
@@ -1208,6 +1270,6 @@ private fun shareLocalItem(context: Context, item: LocalMediaItem) {
         }
         context.startActivity(Intent.createChooser(intent, "مشاركة الملف"))
     }.onFailure {
-        Toast.makeText(context, "تعذرت مشاركة هذا الملف", Toast.LENGTH_SHORT).show()
+        notify("تعذرت مشاركة هذا الملف")
     }
 }

@@ -94,6 +94,19 @@ class CrashActivity : ComponentActivity() {
                                 }
                                 OutlinedButton(
                                     onClick = {
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, "VeloDL crash report")
+                                            putExtra(Intent.EXTRA_TEXT, trace)
+                                        }
+                                        startActivity(Intent.createChooser(share, "مشاركة تقرير الخطأ"))
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("مشاركة")
+                                }
+                                OutlinedButton(
+                                    onClick = {
                                         val launch = Intent(this@CrashActivity, MainActivity::class.java).apply {
                                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                                         }

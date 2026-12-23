@@ -58,7 +58,8 @@ enum class DownloadStatus {
     MERGING,
     COMPLETED,
     FAILED,
-    CANCELED
+    CANCELED,
+    PAUSED
 }
 
 @Serializable
@@ -175,7 +176,9 @@ data class DownloadConfig(
     val youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO,
     val customArgs: String = "",
     val preventRedownload: Boolean = true,
-    val organizeByChannel: Boolean = true
+    val organizeByChannel: Boolean = true,
+    /** Download speed cap in KB/s (0 = unlimited); applied as yt-dlp --limit-rate. */
+    val speedLimitKBps: Int = 0
 )
 
 @Serializable
@@ -198,6 +201,8 @@ data class DownloadTask(
     val errorMessage: String? = null,
     val fullErrorLog: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    /** True only for tasks interrupted by app death; cleared on manual pause. On startup these auto-resume. */
+    val autoResume: Boolean = false,
     val config: DownloadConfig
 )
 
@@ -228,5 +233,8 @@ data class AppSettings(
     val vaultPinHash: String = "",
     val whatsappTreeUri: String = "",
     val libraryTreeUri: String = "",
-    val customPwaApps: List<PwaApp> = emptyList()
+    val customPwaApps: List<PwaApp> = emptyList(),
+    /** Download speed cap in KB/s (0 = unlimited). */
+    val speedLimitKBps: Int = 0,
+    val onboardingSeen: Boolean = false
 )

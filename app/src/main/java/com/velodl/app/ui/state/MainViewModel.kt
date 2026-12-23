@@ -7,6 +7,7 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.velodl.app.BuildConfig
 import com.velodl.app.VeloDLApp
 import com.velodl.app.data.AppSettings
 import com.velodl.app.data.AudioContainer
@@ -23,6 +24,8 @@ import com.velodl.app.data.ThemeMode
 import com.velodl.app.data.VaultFileItem
 import com.velodl.app.data.VideoContainer
 import com.velodl.app.data.YouTubeClientMode
+import com.velodl.app.engine.AppUpdateInfo
+import com.velodl.app.engine.AppUpdater
 import com.velodl.app.engine.AudioPlayerState
 import com.velodl.app.engine.FastPreviewFetcher
 import com.velodl.app.engine.LocalAudioConverter
@@ -822,9 +825,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // Downloads & Engine management
     fun cancelDownload(taskId: String) = downloadManager.cancelDownload(taskId)
+    fun pauseDownload(taskId: String) = downloadManager.pauseDownload(taskId)
+    fun pauseAllDownloads() = downloadManager.pauseAllActive()
+    fun resumeAllDownloads() = downloadManager.resumeAllPaused()
     fun retryDownload(task: DownloadTask) = downloadManager.retryDownload(task)
     fun deleteTask(taskId: String, deleteFile: Boolean = false) = downloadManager.deleteTask(taskId, deleteFile)
     fun clearFinishedTasks() = downloadManager.clearFinished()
+
+    // --- In-app updater (GitHub Releases; manual check from Settings + silent check on launch) ---
+    private val _appUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+    val appUpdate: StateFlow<AppUpdateInfo?> = _appUpdate.asStateFlow()
+
+    private val _isCheckingForUpdate = MutableStateFlow(false)
+    val isCheckingForUpdate: StateFlow<Boolean> = _isCheckingForUpdate.asStateFlow()
+
+    fun checkForAppUpdate(manual: Boolean) {
+        if (_isCheckingForUpdate.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isCheckingForUpdate.value = true
+            val latest = AppUpdater.fetchLatestRelease()
+            _isCheckingForUpdate.value = false
+            when {
+                latest == null -> if (manual) emitMessage("تعذر التحقق من التحديثات — تحقق من الاتصال")
+                AppUpdater.compareVersionNames(latest.latestVersion, BuildConfig.VERSION_NAME) > 0 ->
+                    _appUpdate.value = latest
+                manual -> emitMessage("أنت تستعمل آخر نسخة (${BuildConfig.VERSION_NAME})")
+            }
+        }
+    }
+
+    fun dismissAppUpdate() {
+        _appUpdate.value = null
+    }
 
     fun updateYtDlp(nightly: Boolean) {
         if (_isUpdatingEngine.value) return
@@ -871,6 +903,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsRepo.updateCookies(content)
         emitMessage("تم حفظ ملف الـ Cookies")
     }
+    fun updateSpeedLimitKBps(kbps: Int) = viewModelScope.launch { settingsRepo.updateSpeedLimitKBps(kbps) }
+    fun setOnboardingSeen() = viewModelScope.launch { settingsRepo.updateOnboardingSeen(true) }
+
+    /** Public snackbar entry point so screens don't need Toasts. */
+    fun showMessage(text: String) = emitMessage(text)
 
     private fun emitMessage(text: String) {
         viewModelScope.launch { _messages.emit(text) }

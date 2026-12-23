@@ -13,8 +13,8 @@ android {
         applicationId = "com.velodl.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 17
-        versionName = "3.6.1"
+        versionCode = 18
+        versionName = "3.7.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -110,6 +110,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("io.coil-kt:coil-compose:2.7.0")
+
+    testImplementation("junit:junit:4.13.2")
 
     // Core yt-dlp + FFmpeg engine (aria2c removed to reduce APK size; yt-dlp uses built-in concurrent fragments)
     val youtubedlAndroid = "0.18.1"

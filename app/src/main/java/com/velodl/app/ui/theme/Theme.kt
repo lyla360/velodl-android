@@ -3,6 +3,7 @@ package com.velodl.app.ui.theme
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -10,6 +11,10 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import com.velodl.app.R
 import com.velodl.app.data.ThemeMode
 
 val VeloGold = Color(0xFFFFC107)
@@ -66,6 +71,33 @@ private val FrostedIceLight = lightColorScheme(
     onSurfaceVariant = Color(0xFF4B5563)
 )
 
+// Tajawal: clean Arabic-first typeface baked into the APK (falls back to system font per-glyph).
+private val VeloFontFamily = FontFamily(
+    Font(R.font.tajawal_regular, FontWeight.Normal),
+    Font(R.font.tajawal_medium, FontWeight.Medium),
+    Font(R.font.tajawal_bold, FontWeight.Bold)
+)
+
+private val VeloTypography: Typography = Typography().let { d ->
+    Typography(
+        displayLarge = d.displayLarge.copy(fontFamily = VeloFontFamily),
+        displayMedium = d.displayMedium.copy(fontFamily = VeloFontFamily),
+        displaySmall = d.displaySmall.copy(fontFamily = VeloFontFamily),
+        headlineLarge = d.headlineLarge.copy(fontFamily = VeloFontFamily),
+        headlineMedium = d.headlineMedium.copy(fontFamily = VeloFontFamily),
+        headlineSmall = d.headlineSmall.copy(fontFamily = VeloFontFamily),
+        titleLarge = d.titleLarge.copy(fontFamily = VeloFontFamily),
+        titleMedium = d.titleMedium.copy(fontFamily = VeloFontFamily),
+        titleSmall = d.titleSmall.copy(fontFamily = VeloFontFamily),
+        bodyLarge = d.bodyLarge.copy(fontFamily = VeloFontFamily),
+        bodyMedium = d.bodyMedium.copy(fontFamily = VeloFontFamily),
+        bodySmall = d.bodySmall.copy(fontFamily = VeloFontFamily),
+        labelLarge = d.labelLarge.copy(fontFamily = VeloFontFamily),
+        labelMedium = d.labelMedium.copy(fontFamily = VeloFontFamily),
+        labelSmall = d.labelSmall.copy(fontFamily = VeloFontFamily)
+    )
+}
+
 @Composable
 fun VeloDLTheme(
     themeMode: ThemeMode = ThemeMode.DARK,
@@ -89,6 +121,7 @@ fun VeloDLTheme(
 
     MaterialTheme(
         colorScheme = colorScheme,
+        typography = VeloTypography,
         content = content
     )
 }

@@ -47,6 +47,8 @@ class SettingsRepository(private val context: Context) {
         val WHATSAPP_TREE_URI = stringPreferencesKey("whatsapp_tree_uri")
         val LIBRARY_TREE_URI = stringPreferencesKey("library_tree_uri")
         val CUSTOM_PWA_APPS = stringPreferencesKey("custom_pwa_apps")
+        val SPEED_LIMIT_KBPS = intPreferencesKey("speed_limit_kbps")
+        val ONBOARDING_SEEN = booleanPreferencesKey("onboarding_seen")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -92,7 +94,9 @@ class SettingsRepository(private val context: Context) {
             vaultPinHash = prefs[Keys.VAULT_PIN_HASH] ?: "",
             whatsappTreeUri = prefs[Keys.WHATSAPP_TREE_URI] ?: "",
             libraryTreeUri = prefs[Keys.LIBRARY_TREE_URI] ?: "",
-            customPwaApps = customApps
+            customPwaApps = customApps,
+            speedLimitKBps = (prefs[Keys.SPEED_LIMIT_KBPS] ?: 0).coerceAtLeast(0),
+            onboardingSeen = prefs[Keys.ONBOARDING_SEEN] ?: false
         )
     }
 
@@ -199,6 +203,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateLibraryTreeUri(uri: String) {
         context.dataStore.edit { it[Keys.LIBRARY_TREE_URI] = uri }
+    }
+
+    suspend fun updateSpeedLimitKBps(kbps: Int) {
+        context.dataStore.edit { it[Keys.SPEED_LIMIT_KBPS] = kbps.coerceAtLeast(0) }
+    }
+
+    suspend fun updateOnboardingSeen(seen: Boolean) {
+        context.dataStore.edit { it[Keys.ONBOARDING_SEEN] = seen }
     }
 
     suspend fun saveCustomPwaApps(apps: List<PwaApp>) {
