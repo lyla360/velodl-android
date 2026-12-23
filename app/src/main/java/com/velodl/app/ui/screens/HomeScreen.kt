@@ -12,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,10 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -78,7 +74,6 @@ import com.velodl.app.data.MUSIC_PWA_APPS
 import com.velodl.app.data.PwaApp
 import com.velodl.app.ui.components.AppIcons
 import com.velodl.app.ui.components.PlatformIcon
-import com.velodl.app.ui.components.PlatformIconById
 import com.velodl.app.ui.components.PwaWebAppView
 import com.velodl.app.ui.state.MainViewModel
 import com.velodl.app.ui.theme.VeloGold
@@ -122,11 +117,6 @@ fun HomeScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Signature Snaptube Tilted Social Icons Glass Mosaic (shown cleanly on Search sub-tab)
-        if (selectedSubTab == 0) {
-            TiltedSocialMosaicBackground(modifier = Modifier.align(Alignment.TopCenter))
-        }
-
         Column(modifier = Modifier.fillMaxSize()) {
             // Auto-hiding Top Horizontal Sub-Tabs (Search | YouTube | Music | More)
             val showTopBar = selectedSubTab != 1 || !isTopBarHidden
@@ -487,45 +477,6 @@ private fun SnaptubeSearchHeroView(
             }
         }
 
-        Spacer(Modifier.height(20.dp))
-
-        // Supported download sources, each with its own platform icon.
-        // Tapping one opens that platform inside VeloDL (YouTube opens its tab).
-        Text(
-            text = "مواقع التحميل المدعومة",
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            DEFAULT_PWA_APPS.forEach { app ->
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable {
-                            if (app.id == "yt") onOpenYouTubeTab() else onLaunchPwa(app)
-                        }
-                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                ) {
-                    PlatformIcon(app = app, size = 52.dp)
-                    Text(
-                        text = app.name,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-
         Spacer(Modifier.height(18.dp))
 
         // Subtle Smart Clipboard Detection Pill (appears only when a URL is copied)
@@ -574,51 +525,6 @@ private fun SnaptubeSearchHeroView(
         }
 
         Spacer(Modifier.height(72.dp))
-    }
-}
-
-@Composable
-private fun TiltedSocialMosaicBackground(modifier: Modifier = Modifier) {
-    val bgColor = MaterialTheme.colorScheme.background
-    val mosaicBadges = listOf(
-        "fb", "yt", "ig", "tt", "x", "wa", "sc", "vm", "rd", "ytm", "fb", "ig"
-    )
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(290.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .rotate(-17f)
-                .alpha(0.18f)
-                .padding(top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            mosaicBadges.chunked(4).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    row.forEach { platformId ->
-                        PlatformIconById(platformId = platformId, size = 68.dp)
-                    }
-                }
-            }
-        }
-
-        // Smooth fade into pure obsidian background
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.6f to bgColor.copy(alpha = 0.72f),
-                        1f to bgColor
-                    )
-                )
-        )
     }
 }
 
@@ -699,7 +605,7 @@ private fun MusicHubView(
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
                     MUSIC_PWA_APPS.forEach { app ->
-                        PwaAppTile(pwa = app, onClick = { onLaunchPwa(app) }, modifier = Modifier.weight(1f))
+                        PwaAppTile(pwa = app, onClick = { onLaunchPwa(app) }, showPlatformIcon = false, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -812,6 +718,7 @@ private fun MorePwaHubView(
 private fun PwaAppTile(
     pwa: PwaApp,
     onClick: () -> Unit,
+    showPlatformIcon: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -822,7 +729,20 @@ private fun PwaAppTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        PlatformIcon(app = pwa, size = 54.dp)
+        if (showPlatformIcon) {
+            // Platform brand icons live only in More (user request, v3.6.1).
+            PlatformIcon(app = pwa, size = 54.dp)
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(AppIcons.Music, contentDescription = null, tint = VeloGold, modifier = Modifier.size(26.dp))
+            }
+        }
         Text(
             text = pwa.name,
             style = MaterialTheme.typography.labelSmall,

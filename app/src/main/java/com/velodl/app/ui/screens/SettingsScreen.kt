@@ -148,7 +148,7 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Image(
-                    painter = painterResource(R.drawable.ic_launcher_legacy),
+                    painter = painterResource(R.drawable.ic_launcher_full),
                     contentDescription = "أيقونة VeloDL",
                     modifier = Modifier
                         .size(58.dp)

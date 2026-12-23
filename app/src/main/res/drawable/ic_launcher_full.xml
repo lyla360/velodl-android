@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Full VeloDL icon as ONE VectorDrawable (background + foreground merged).
+     Compose painterResource cannot load layer-list/adaptive-icon XML and
+     crashed Settings in v3.6.0; this single vector is safe to load in-app. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0A1F44"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#071633"
+        android:pathData="M0,72 L108,40 L108,108 L0,108 Z" />
+    <path
+        android:fillColor="#12315F"
+        android:pathData="M0,0 L58,0 L0,44 Z" />
+    <path
+        android:fillColor="#00D5F5"
+        android:pathData="M22,52 L34,52 L32,55 L20,55 Z" />
+    <path
+        android:fillColor="#00D5F5"
+        android:pathData="M24,59 L36,59 L34,62 L22,62 Z" />
+    <path
+        android:fillColor="#00D5F5"
+        android:pathData="M33,33 L59,50 L38,68 C36.8,69 35,68.2 35,66.6 L35,36.2 C35,34.4 31.8,32.2 33,33 Z" />
+    <path
+        android:fillColor="#FFD400"
+        android:pathData="M63,30 L79,30 C80.4,30 81.3,31.5 80.6,32.7 L58.5,79.5 C57.8,81 55.9,81.3 54.7,80.1 L41.5,67.5 C40.1,66.2 41,63.8 43,63.8 L52,63.8 L61.2,31.4 C61.5,30.6 62.2,30 63,30 Z" />
+    <path
+        android:fillColor="#FFD400"
+        android:pathData="M72,60 L86,60 L84,63 L70,63 Z" />
+    <path
+        android:fillColor="#FFD400"
+        android:pathData="M68,67 L82,67 L80,70 L66,70 Z" />
+</vector>
