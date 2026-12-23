@@ -211,7 +211,7 @@ fun SettingsScreen(
         SettingsGroupSection(
             title = "عام",
             subtitle = "التحميل، Wi-Fi، الجودة والمظهر",
-            modifier = Modifier.onPlaced { sectionOffsets["عام"] = it.positionInParent().y.toInt() }
+            modifier = Modifier.onPlaced { sectionOffsets["عام"] = (it.positionInRoot().y + columnScroll.value).toInt() }
         ) {
             SettingsToggleRow(
                 icon = AppIcons.Overlay,
@@ -432,7 +432,7 @@ fun SettingsScreen(
         SettingsGroupSection(
             title = "أدوات التحميل",
             subtitle = "واتساب، الخزنة، التحويل وقوائم التشغيل",
-            modifier = Modifier.onPlaced { sectionOffsets["أدوات التحميل"] = it.positionInParent().y.toInt() }
+            modifier = Modifier.onPlaced { sectionOffsets["أدوات التحميل"] = (it.positionInRoot().y + columnScroll.value).toInt() }
         ) {
             SettingsActionRow(
                 icon = AppIcons.Download,
@@ -467,7 +467,7 @@ fun SettingsScreen(
         SettingsGroupSection(
             title = "المحرك والتطبيقات المدمجة",
             subtitle = "yt-dlp، حجب الإعلانات والكوكيز",
-            modifier = Modifier.onPlaced { sectionOffsets["المحرك والتطبيقات المدمجة"] = it.positionInParent().y.toInt() }
+            modifier = Modifier.onPlaced { sectionOffsets["المحرك والتطبيقات المدمجة"] = (it.positionInRoot().y + columnScroll.value).toInt() }
         ) {
             SettingsToggleRow(
                 icon = AppIcons.Shield,
@@ -551,7 +551,7 @@ fun SettingsScreen(
         SettingsGroupSection(
             title = "التنظيم الذكي",
             subtitle = "كشف الروابط، منع التكرار، المجلدات والتخزين",
-            modifier = Modifier.onPlaced { sectionOffsets["التنظيم الذكي"] = it.positionInParent().y.toInt() }
+            modifier = Modifier.onPlaced { sectionOffsets["التنظيم الذكي"] = (it.positionInRoot().y + columnScroll.value).toInt() }
         ) {
             SettingsToggleRow(
                 icon = AppIcons.Paste,
@@ -584,7 +584,7 @@ fun SettingsScreen(
         SettingsGroupSection(
             title = "معلومات",
             subtitle = "مسار الحفظ وحول التطبيق",
-            modifier = Modifier.onPlaced { sectionOffsets["معلومات"] = it.positionInParent().y.toInt() }
+            modifier = Modifier.onPlaced { sectionOffsets["معلومات"] = (it.positionInRoot().y + columnScroll.value).toInt() }
         ) {
             SettingsActionRow(
                 icon = AppIcons.Folder,
