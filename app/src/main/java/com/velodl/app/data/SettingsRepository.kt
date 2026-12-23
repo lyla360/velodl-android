@@ -45,6 +45,7 @@ class SettingsRepository(private val context: Context) {
         val LAST_DISMISSED_CLIPBOARD_URL = stringPreferencesKey("last_dismissed_clipboard_url")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash")
         val WHATSAPP_TREE_URI = stringPreferencesKey("whatsapp_tree_uri")
+        val LIBRARY_TREE_URI = stringPreferencesKey("library_tree_uri")
         val CUSTOM_PWA_APPS = stringPreferencesKey("custom_pwa_apps")
     }
 
@@ -90,6 +91,7 @@ class SettingsRepository(private val context: Context) {
             lastDismissedClipboardUrl = prefs[Keys.LAST_DISMISSED_CLIPBOARD_URL] ?: "",
             vaultPinHash = prefs[Keys.VAULT_PIN_HASH] ?: "",
             whatsappTreeUri = prefs[Keys.WHATSAPP_TREE_URI] ?: "",
+            libraryTreeUri = prefs[Keys.LIBRARY_TREE_URI] ?: "",
             customPwaApps = customApps
         )
     }
@@ -193,6 +195,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateWhatsappTreeUri(uri: String) {
         context.dataStore.edit { it[Keys.WHATSAPP_TREE_URI] = uri }
+    }
+
+    suspend fun updateLibraryTreeUri(uri: String) {
+        context.dataStore.edit { it[Keys.LIBRARY_TREE_URI] = uri }
     }
 
     suspend fun saveCustomPwaApps(apps: List<PwaApp>) {

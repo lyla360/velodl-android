@@ -56,10 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,6 +73,7 @@ import com.velodl.app.data.DEFAULT_PWA_APPS
 import com.velodl.app.data.MUSIC_PWA_APPS
 import com.velodl.app.data.PwaApp
 import com.velodl.app.ui.components.AppIcons
+import com.velodl.app.ui.components.PlatformIcon
 import com.velodl.app.ui.components.PwaWebAppView
 import com.velodl.app.ui.state.MainViewModel
 import com.velodl.app.ui.theme.VeloGold
@@ -119,11 +117,6 @@ fun HomeScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Signature Snaptube Tilted Social Icons Glass Mosaic (shown cleanly on Search sub-tab)
-        if (selectedSubTab == 0) {
-            TiltedSocialMosaicBackground(modifier = Modifier.align(Alignment.TopCenter))
-        }
-
         Column(modifier = Modifier.fillMaxSize()) {
             // Auto-hiding Top Horizontal Sub-Tabs (Search | YouTube | Music | More)
             val showTopBar = selectedSubTab != 1 || !isTopBarHidden
@@ -189,6 +182,7 @@ fun HomeScreen(
                     isUpdatingEngine = isUpdatingEngine,
                     viewModel = viewModel,
                     onOpenYouTubeTab = { onSelectedSubTabChange(1) },
+                    onLaunchPwa = viewModel::launchStandalonePwa,
                     modifier = Modifier.weight(1f)
                 )
 
@@ -353,6 +347,7 @@ private fun SnaptubeSearchHeroView(
     isUpdatingEngine: Boolean,
     viewModel: MainViewModel,
     onOpenYouTubeTab: () -> Unit,
+    onLaunchPwa: (PwaApp) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
@@ -534,75 +529,6 @@ private fun SnaptubeSearchHeroView(
 }
 
 @Composable
-private fun TiltedSocialMosaicBackground(modifier: Modifier = Modifier) {
-    val bgColor = MaterialTheme.colorScheme.background
-    val mosaicBadges = listOf(
-        Pair("f", Color(0xFF1877F2)),
-        Pair("▶", Color(0xFFFF0000)),
-        Pair("IG", Color(0xFFE1306C)),
-        Pair("♪", Color(0xFF111111)),
-        Pair("X", Color(0xFF1E293B)),
-        Pair("WA", Color(0xFF25D366)),
-        Pair("SC", Color(0xFFFF5500)),
-        Pair("VM", Color(0xFF1AB7EA)),
-        Pair("RD", Color(0xFFFF4500)),
-        Pair("▶", Color(0xFFE52D27)),
-        Pair("f", Color(0xFF1877F2)),
-        Pair("IG", Color(0xFFDD2A7B))
-    )
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(290.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .rotate(-17f)
-                .alpha(0.18f)
-                .padding(top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            mosaicBadges.chunked(4).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    row.forEach { (badge, color) ->
-                        Box(
-                            modifier = Modifier
-                                .size(68.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(color),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = badge,
-                                color = Color.White,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Smooth fade into pure obsidian background
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.6f to bgColor.copy(alpha = 0.72f),
-                        1f to bgColor
-                    )
-                )
-        )
-    }
-}
-
-@Composable
 private fun MusicHubView(
     isConvertingAudio: Boolean,
     onPickVideoForMp3: () -> Unit,
@@ -679,7 +605,7 @@ private fun MusicHubView(
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
                     MUSIC_PWA_APPS.forEach { app ->
-                        PwaAppTile(pwa = app, onClick = { onLaunchPwa(app) }, modifier = Modifier.weight(1f))
+                        PwaAppTile(pwa = app, onClick = { onLaunchPwa(app) }, showPlatformIcon = false, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -792,6 +718,7 @@ private fun MorePwaHubView(
 private fun PwaAppTile(
     pwa: PwaApp,
     onClick: () -> Unit,
+    showPlatformIcon: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -802,20 +729,19 @@ private fun PwaAppTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(50.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(pwa.accentHex))
-                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = pwa.badge,
-                color = Color.White,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.ExtraBold
-            )
+        if (showPlatformIcon) {
+            // Platform brand icons live only in More (user request, v3.6.1).
+            PlatformIcon(app = pwa, size = 54.dp)
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(AppIcons.Music, contentDescription = null, tint = VeloGold, modifier = Modifier.size(26.dp))
+            }
         }
         Text(
             text = pwa.name,

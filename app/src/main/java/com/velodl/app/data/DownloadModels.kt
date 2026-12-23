@@ -227,5 +227,6 @@ data class AppSettings(
     val lastDismissedClipboardUrl: String = "",
     val vaultPinHash: String = "",
     val whatsappTreeUri: String = "",
+    val libraryTreeUri: String = "",
     val customPwaApps: List<PwaApp> = emptyList()
 )

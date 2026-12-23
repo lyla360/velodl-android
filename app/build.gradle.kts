@@ -13,8 +13,8 @@ android {
         applicationId = "com.velodl.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 13
-        versionName = "3.3.0"
+        versionCode = 17
+        versionName = "3.6.1"
 
         vectorDrawables {
             useSupportLibrary = true

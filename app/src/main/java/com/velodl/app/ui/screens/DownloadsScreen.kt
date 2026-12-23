@@ -5,6 +5,29 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.MimeTypeMap
 import android.widget.Toast
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.os.Build
+import android.util.LruCache
+import android.util.Size
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import com.velodl.app.ui.components.formatDuration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -33,6 +56,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
@@ -47,7 +71,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +98,8 @@ import com.velodl.app.VideoPlayerActivity
 import com.velodl.app.data.DownloadStatus
 import com.velodl.app.data.DownloadTask
 import com.velodl.app.data.MediaType
+import com.velodl.app.engine.LocalLibrary
+import com.velodl.app.engine.LocalMediaItem
 import com.velodl.app.ui.components.AppIcons
 import com.velodl.app.ui.components.formatBytes
 import com.velodl.app.ui.components.formatEta
@@ -83,6 +114,11 @@ private enum class FilesFilter(val label: String) {
     AUDIO("صوت")
 }
 
+private enum class LibraryViewMode(val label: String) { GRID("شبكة كبيرة"), LIST("قائمة صغيرة") }
+private enum class LibrarySort(val label: String) {
+    NEWEST("الأحدث"), NAME("الاسم"), SIZE("الحجم")
+}
+
 @Composable
 fun DownloadsScreen(
     tasks: List<DownloadTask>,
@@ -94,6 +130,71 @@ fun DownloadsScreen(
     val clipboard = LocalClipboardManager.current
     var selectedFilter by remember { mutableStateOf(FilesFilter.ALL) }
     var inspectedErrorTask by remember { mutableStateOf<DownloadTask?>(null) }
+    val libraryPrefs = remember {
+        context.getSharedPreferences("velodl_library_prefs", Context.MODE_PRIVATE)
+    }
+    var libraryViewMode by remember {
+        mutableStateOf(
+            runCatching {
+                LibraryViewMode.valueOf(libraryPrefs.getString("view_mode", "GRID") ?: "GRID")
+            }.getOrDefault(LibraryViewMode.GRID)
+        )
+    }
+    var librarySort by remember { mutableStateOf(LibrarySort.NEWEST) }
+    var libraryQuery by remember { mutableStateOf("") }
+    var menuItem by remember { mutableStateOf<LocalMediaItem?>(null) }
+    var renameTarget by remember { mutableStateOf<LocalMediaItem?>(null) }
+    var deleteTarget by remember { mutableStateOf<LocalMediaItem?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val localLibrary by viewModel.localLibrary.collectAsState()
+    val missingTaskIds by viewModel.missingTaskIds.collectAsState()
+    val isScanningLibrary by viewModel.isScanningLibrary.collectAsState()
+
+    fun playLocalItem(item: LocalMediaItem) {
+        if (item.isAudio) {
+            viewModel.playInMiniPlayer(item.uriString, null, item.name)
+        } else {
+            VideoPlayerActivity.launch(context, item.uriString, null, item.name)
+        }
+    }
+
+    // «الدخول إلى الملفات»: pick any video/audio file on the phone and play it.
+    val pickFileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val item = LocalLibrary.describePickedFile(context, uri)
+            if (item != null) {
+                playLocalItem(item)
+            } else {
+                Toast.makeText(context, "تعذر قراءة هذا الملف", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    // Pick a folder once; the permission is kept, so its clips stay in the library.
+    val pickFolderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.setLibraryTreeUri(uri.toString())
+        }
+    }
+
+    LaunchedEffect(tasks.size) {
+        viewModel.refreshLocalLibrary()
+    }
 
     val filteredTasks = remember(tasks, selectedFilter) {
         when (selectedFilter) {
@@ -107,6 +208,29 @@ fun DownloadsScreen(
             }
             FilesFilter.VIDEO -> tasks.filter { it.mediaType == MediaType.VIDEO }
             FilesFilter.AUDIO -> tasks.filter { it.mediaType == MediaType.AUDIO }
+        }
+    }
+
+    val visibleLibrary = remember(localLibrary, selectedFilter, librarySort, libraryQuery) {
+        val byType = when (selectedFilter) {
+            FilesFilter.VIDEO -> localLibrary.filter { !it.isAudio }
+            FilesFilter.AUDIO -> localLibrary.filter { it.isAudio }
+            FilesFilter.ACTIVE -> emptyList()
+            FilesFilter.ALL -> localLibrary
+        }
+        val byQuery = if (libraryQuery.isBlank()) byType else byType.filter {
+            it.name.contains(libraryQuery.trim(), ignoreCase = true) ||
+                it.folderLabel.contains(libraryQuery.trim(), ignoreCase = true)
+        }
+        when (librarySort) {
+            LibrarySort.NEWEST -> byQuery.sortedByDescending { it.modifiedAt }
+            LibrarySort.NAME -> byQuery.sortedBy { it.name.lowercase() }
+            LibrarySort.SIZE -> byQuery.sortedByDescending { it.sizeBytes }
+        }
+    }
+    val groupedLibrary = remember(visibleLibrary) {
+        visibleLibrary.groupBy { item ->
+            item.folderLabel.substringAfterLast('/').ifBlank { "مقاطع من الهاتف" }
         }
     }
 
@@ -136,11 +260,23 @@ fun DownloadsScreen(
                         tint = VeloGold
                     )
                 }
-                Text(
-                    text = "التحميلات",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
+                Column {
+                    Text(
+                        text = "المكتبة والتحميلات",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val videoCount = localLibrary.count { !it.isAudio }
+                    val audioCount = localLibrary.count { it.isAudio }
+                    val totalBytes = localLibrary.sumOf { it.sizeBytes }
+                    Text(
+                        text = if (localLibrary.isEmpty()) "مقاطعك المحمّلة من الهاتف في بلاصة وحدة"
+                        else "${localLibrary.size} مقطع • $videoCount فيديو • $audioCount صوت" +
+                            if (totalBytes > 0L) " • ${formatBytes(totalBytes)}" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             if (hasFinished) {
                 TextButton(onClick = viewModel::clearFinishedTasks) {
@@ -166,7 +302,41 @@ fun DownloadsScreen(
             }
         }
 
-        if (filteredTasks.isEmpty()) {
+        // Local files access: play from the phone / link a folder
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AssistChip(
+                onClick = { pickFileLauncher.launch(arrayOf("video/*", "audio/*")) },
+                label = { Text("الدخول إلى الملفات") },
+                leadingIcon = {
+                    Icon(AppIcons.Folder, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
+                }
+            )
+            AssistChip(
+                onClick = { pickFolderLauncher.launch(null) },
+                label = { Text("اختيار مجلد") },
+                leadingIcon = {
+                    Icon(AppIcons.VideoLibrary, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
+                }
+            )
+            IconButton(onClick = { viewModel.refreshLocalLibrary() }) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "تحديث المكتبة", tint = VeloGold)
+            }
+            if (isScanningLibrary) {
+                Text(
+                    text = "كنقرا المقاطع من الهاتف…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        if (filteredTasks.isEmpty() && localLibrary.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -190,21 +360,38 @@ fun DownloadsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "ابحث عن أي فيديو أو افتح YouTube المدمج لتحميل الفيديوهات والصوتيات في الخلفية",
+                        text = "حمّل من YouTube المدمج، أو اضغط «الدخول إلى الملفات» لتشغيل مقطع من هاتفك مباشرة",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { pickFileLauncher.launch(arrayOf("video/*", "audio/*")) }) {
+                            Text("الدخول إلى الملفات")
+                        }
+                        AssistChip(
+                            onClick = { pickFolderLauncher.launch(null) },
+                            label = { Text("اختيار مجلد") }
+                        )
+                    }
                 }
             }
         } else {
-            LazyColumn(
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(
+                    if (libraryViewMode == LibraryViewMode.GRID) 2 else 1
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 90.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(filteredTasks, key = { it.id }) { task ->
+                gridItems(
+                    filteredTasks,
+                    key = { it.id },
+                    span = { GridItemSpan(maxLineSpan) }
+                ) { task ->
                     DownloadTaskCard(
                         task = task,
                         onCancel = { viewModel.cancelDownload(task.id) },
@@ -219,11 +406,227 @@ fun DownloadsScreen(
                             }
                         },
                         onShare = { shareMediaFile(context, task) },
-                        onInspectError = { inspectedErrorTask = task }
+                        onInspectError = { inspectedErrorTask = task },
+                        isMissing = task.id in missingTaskIds
                     )
+                }
+
+                if (localLibrary.isNotEmpty()) {
+                    item(
+                        key = "local-library-header",
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "مكتبة الهاتف",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${visibleLibrary.size} مقطع من Downloads/VeloDL والمجلد المختار، بلا تكرار",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = libraryQuery,
+                                onValueChange = { libraryQuery = it },
+                                placeholder = { Text("ابحث بالاسم أو القناة/المجلد…") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = VeloGold)
+                                },
+                                trailingIcon = if (libraryQuery.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { libraryQuery = "" }) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "مسح البحث")
+                                        }
+                                    }
+                                } else null,
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            Text(
+                                text = "اضغط مطولاً على أي مقطع للمشاركة أو إعادة التسمية أو الحذف",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LibraryViewMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = libraryViewMode == mode,
+                                        onClick = {
+                                            libraryViewMode = mode
+                                            libraryPrefs.edit().putString("view_mode", mode.name).apply()
+                                        },
+                                        label = { Text(mode.label) }
+                                    )
+                                }
+                                LibrarySort.entries.forEach { sort ->
+                                    FilterChip(
+                                        selected = librarySort == sort,
+                                        onClick = { librarySort = sort },
+                                        label = { Text(sort.label) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    groupedLibrary.forEach { (folder, itemsInFolder) ->
+                        item(
+                            key = "folder-$folder",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(top = 6.dp)
+                            ) {
+                                Icon(
+                                    AppIcons.Folder,
+                                    contentDescription = null,
+                                    tint = VeloGold,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = folder,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${itemsInFolder.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VeloGold
+                                )
+                            }
+                        }
+                        gridItems(itemsInFolder, key = { "local-" + it.uriString }) { item ->
+                            if (libraryViewMode == LibraryViewMode.GRID) {
+                                LocalMediaGridCard(item = item, onPlay = { playLocalItem(item) }, onLongPress = { menuItem = item })
+                            } else {
+                                LocalMediaCard(item = item, onPlay = { playLocalItem(item) }, onLongPress = { menuItem = item })
+                            }
+                        }
+                    }
+                    if (visibleLibrary.isEmpty()) {
+                        item(
+                            key = "library-empty",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            Text(
+                                text = "لا توجد نتائج مطابقة في المكتبة",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 16.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+
+    // Long-press actions for a library file: play / share / rename / delete
+    menuItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { menuItem = null },
+            title = { Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    TextButton(onClick = { menuItem = null; playLocalItem(item) }) { Text("تشغيل") }
+                    TextButton(onClick = { menuItem = null; shareLocalItem(context, item) }) { Text("مشاركة") }
+                    TextButton(onClick = { menuItem = null; renameTarget = item }) { Text("إعادة تسمية") }
+                    TextButton(onClick = { menuItem = null; deleteTarget = item }) {
+                        Text("حذف من الهاتف", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { menuItem = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    renameTarget?.let { item ->
+        var draft by remember(item.uriString) { mutableStateOf(item.name) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("إعادة تسمية الملف") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    renameTarget = null
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            LocalLibrary.renameItem(context, item, draft)
+                        }
+                        Toast.makeText(
+                            context,
+                            if (ok) "تمت إعادة التسمية" else "تعذر إعادة التسمية — الملف محمي أو الاسم مستعمل",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        if (ok) viewModel.refreshLocalLibrary()
+                    }
+                }) { Text("حفظ الاسم") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    deleteTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("حذف الملف من الهاتف؟") },
+            text = { Text("سيتم حذف «${item.name}» نهائياً من الهاتف، ماشي غير من المكتبة.") },
+            confirmButton = {
+                Button(onClick = {
+                    deleteTarget = null
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            LocalLibrary.deleteItem(context, item)
+                        }
+                        Toast.makeText(
+                            context,
+                            if (ok) "تم حذف الملف" else "تعذر حذف الملف — أندرويد رفض الحذف",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        if (ok) viewModel.refreshLocalLibrary()
+                    }
+                }) { Text("حذف نهائياً") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("إلغاء") }
+            }
+        )
     }
 
     inspectedErrorTask?.let { failedTask ->
@@ -272,7 +675,8 @@ private fun DownloadTaskCard(
     onMoveToVault: () -> Unit,
     onOpen: () -> Unit,
     onShare: () -> Unit,
-    onInspectError: () -> Unit
+    onInspectError: () -> Unit,
+    isMissing: Boolean = false
 ) {
     val isActive = task.status == DownloadStatus.QUEUED ||
         task.status == DownloadStatus.FETCHING ||
@@ -418,6 +822,19 @@ private fun DownloadTaskCard(
                             modifier = Modifier.padding(10.dp)
                         )
                     }
+                } else if (isMissing && task.status == DownloadStatus.COMPLETED) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "الملف غير موجود في الهاتف — غالباً تحذف أو تنقل من Downloads/VeloDL. تقدر تعاود تحميلو أو تحذف هاد الإدخال.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                 } else if (task.status == DownloadStatus.FAILED && !task.errorMessage.isNullOrBlank()) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
@@ -442,7 +859,7 @@ private fun DownloadTaskCard(
                 ) {
                     Text(
                         text = when (task.status) {
-                            DownloadStatus.COMPLETED -> "مكتمل"
+                            DownloadStatus.COMPLETED -> if (isMissing) "الملف غير موجود" else "مكتمل"
                             DownloadStatus.WAITING_WIFI -> "بانتظار Wi-Fi"
                             DownloadStatus.FAILED -> "فشل"
                             DownloadStatus.CANCELED -> "ملغي"
@@ -450,7 +867,7 @@ private fun DownloadTaskCard(
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = when (task.status) {
-                            DownloadStatus.COMPLETED -> MaterialTheme.colorScheme.tertiary
+                            DownloadStatus.COMPLETED -> if (isMissing) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
                             DownloadStatus.WAITING_WIFI -> VeloGold
                             DownloadStatus.FAILED -> MaterialTheme.colorScheme.error
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -462,7 +879,15 @@ private fun DownloadTaskCard(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (task.status == DownloadStatus.COMPLETED &&
+                        if (isMissing && task.status == DownloadStatus.COMPLETED) {
+                            AssistChip(
+                                onClick = onRetry,
+                                label = { Text("إعادة التحميل") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
+                                }
+                            )
+                        } else if (task.status == DownloadStatus.COMPLETED &&
                             (!task.outputUri.isNullOrBlank() || !task.outputPath.isNullOrBlank())
                         ) {
                             AssistChip(
@@ -498,6 +923,218 @@ private fun DownloadTaskCard(
                     }
                 }
             }
+        }
+    }
+}
+
+/** In-memory thumbnail cache so scrolling the library stays smooth. */
+private object ThumbnailCache {
+    val cache = LruCache<String, Bitmap>(120)
+}
+
+@Composable
+private fun rememberLocalThumbnail(item: LocalMediaItem): Bitmap? {
+    val context = LocalContext.current
+    val state = produceState<Bitmap?>(
+        initialValue = ThumbnailCache.cache.get(item.uriString),
+        item.uriString
+    ) {
+        if (value == null) {
+            val loaded = withContext(Dispatchers.IO) { loadLocalThumbnail(context, item) }
+            if (loaded != null) ThumbnailCache.cache.put(item.uriString, loaded)
+            value = loaded
+        }
+    }
+    return state.value
+}
+
+private fun loadLocalThumbnail(context: Context, item: LocalMediaItem): Bitmap? {
+    val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return null
+    // Fast path: MediaStore / DocumentsProvider thumbnail (Android 10+).
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        runCatching {
+            context.contentResolver.loadThumbnail(uri, Size(640, 360), null)
+        }.getOrNull()?.let { return it }
+    }
+    // Fallback: extract a frame (video) or embedded cover (audio).
+    val retriever = MediaMetadataRetriever()
+    return try {
+        if (uri.scheme == "file") {
+            retriever.setDataSource(uri.path)
+        } else {
+            retriever.setDataSource(context, uri)
+        }
+        if (item.isAudio) {
+            retriever.embeddedPicture?.let { bytes ->
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        } else {
+            retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+        }
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+@Composable
+private fun LocalThumbnail(item: LocalMediaItem, modifier: Modifier = Modifier) {
+    val bitmap = rememberLocalThumbnail(item)
+    Box(
+        modifier = modifier
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF23232B), Color(0xFF141418))
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            androidx.compose.foundation.Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = if (item.isAudio) AppIcons.Music else AppIcons.Video,
+                contentDescription = null,
+                tint = VeloGold,
+                modifier = Modifier.size(34.dp)
+            )
+        }
+        // Play badge
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(38.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(Color.Black.copy(alpha = 0.45f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Rounded.PlayArrow,
+                contentDescription = "تشغيل",
+                tint = Color.White,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        if (item.durationMs > 0L) {
+            Text(
+                text = formatDuration(item.durationMs / 1000L),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LocalMediaGridCard(item: LocalMediaItem, onPlay: () -> Unit, onLongPress: () -> Unit = {}) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = { onPlay() }, onLongClick = { onLongPress() })
+    ) {
+        Column {
+            LocalThumbnail(
+                item = item,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+            )
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = listOf(
+                        if (item.sizeBytes > 0L) formatBytes(item.sizeBytes) else "",
+                        if (item.isAudio) "صوت" else "فيديو"
+                    ).filter { it.isNotBlank() }.joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LocalMediaCard(item: LocalMediaItem, onPlay: () -> Unit, onLongPress: () -> Unit = {}) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(onClick = { onPlay() }, onLongClick = { onLongPress() })
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LocalThumbnail(
+                item = item,
+                modifier = Modifier
+                    .size(width = 118.dp, height = 66.dp)
+                    .clip(RoundedCornerShape(12.dp))
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = listOf(
+                        if (item.sizeBytes > 0L) formatBytes(item.sizeBytes) else "",
+                        item.folderLabel.substringAfterLast('/')
+                    ).filter { it.isNotBlank() }.joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            AssistChip(
+                onClick = onPlay,
+                label = { Text("تشغيل") },
+                leadingIcon = {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
+                }
+            )
         }
     }
 }
@@ -551,5 +1188,26 @@ private fun shareMediaFile(context: Context, task: DownloadTask) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "مشاركة الملف"))
+    }
+}
+
+
+private fun shareLocalItem(context: Context, item: LocalMediaItem) {
+    val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return
+    val shareUri = if (uri.scheme == "file") {
+        val file = uri.path?.let { File(it) } ?: return
+        runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull() ?: return
+    } else uri
+    runCatching {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = item.mimeType.ifBlank { "*/*" }
+            putExtra(Intent.EXTRA_STREAM, shareUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "مشاركة الملف"))
+    }.onFailure {
+        Toast.makeText(context, "تعذرت مشاركة هذا الملف", Toast.LENGTH_SHORT).show()
     }
 }
