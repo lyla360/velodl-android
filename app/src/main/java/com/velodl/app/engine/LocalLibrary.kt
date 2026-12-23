@@ -1,5 +1,6 @@
 package com.velodl.app.engine
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -284,6 +285,54 @@ object LocalLibrary {
         }
         return runCatching {
             context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize != 0L } ?: false
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Renames a library file in place. Works for plain files, SAF documents
+     * (when the grant allows writing) and MediaStore items owned by the app;
+     * returns false instead of faking success when Android refuses (for
+     * example media owned by another app without a write grant).
+     */
+    fun renameItem(context: Context, item: LocalMediaItem, newName: String): Boolean {
+        val clean = newName.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_")
+        if (clean.isBlank() || clean == item.name) return false
+        val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return false
+        if (uri.scheme == "file") {
+            val file = uri.path?.let { File(it) } ?: return false
+            val target = File(file.parentFile, clean)
+            if (target.exists()) return false
+            return runCatching { file.renameTo(target) }.getOrDefault(false)
+        }
+        if (DocumentsContract.isDocumentUri(context, uri)) {
+            val renamed = runCatching {
+                DocumentsContract.renameDocument(context.contentResolver, uri, clean)
+            }.getOrNull()
+            if (renamed != null) return true
+        }
+        return runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, clean)
+            }
+            context.contentResolver.update(uri, values, null, null) > 0
+        }.getOrDefault(false)
+    }
+
+    /** Deletes a library file; false when Android refuses the delete. */
+    fun deleteItem(context: Context, item: LocalMediaItem): Boolean {
+        val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return false
+        if (uri.scheme == "file") {
+            val file = uri.path?.let { File(it) } ?: return false
+            return runCatching { file.delete() }.getOrDefault(false)
+        }
+        if (DocumentsContract.isDocumentUri(context, uri)) {
+            val deleted = runCatching {
+                DocumentsContract.deleteDocument(context.contentResolver, uri)
+            }.getOrDefault(false)
+            if (deleted) return true
+        }
+        return runCatching {
+            context.contentResolver.delete(uri, null, null) > 0
         }.getOrDefault(false)
     }
 

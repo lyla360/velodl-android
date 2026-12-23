@@ -11,7 +11,9 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.LruCache
 import android.util.Size
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -24,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import com.velodl.app.ui.components.formatDuration
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
@@ -70,6 +74,7 @@ import androidx.compose.material3.TextButton
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -137,6 +142,10 @@ fun DownloadsScreen(
     }
     var librarySort by remember { mutableStateOf(LibrarySort.NEWEST) }
     var libraryQuery by remember { mutableStateOf("") }
+    var menuItem by remember { mutableStateOf<LocalMediaItem?>(null) }
+    var renameTarget by remember { mutableStateOf<LocalMediaItem?>(null) }
+    var deleteTarget by remember { mutableStateOf<LocalMediaItem?>(null) }
+    val scope = rememberCoroutineScope()
 
     val localLibrary by viewModel.localLibrary.collectAsState()
     val missingTaskIds by viewModel.missingTaskIds.collectAsState()
@@ -251,11 +260,23 @@ fun DownloadsScreen(
                         tint = VeloGold
                     )
                 }
-                Text(
-                    text = "التحميلات",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
+                Column {
+                    Text(
+                        text = "المكتبة والتحميلات",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    val videoCount = localLibrary.count { !it.isAudio }
+                    val audioCount = localLibrary.count { it.isAudio }
+                    val totalBytes = localLibrary.sumOf { it.sizeBytes }
+                    Text(
+                        text = if (localLibrary.isEmpty()) "مقاطعك المحمّلة من الهاتف في بلاصة وحدة"
+                        else "${localLibrary.size} مقطع • $videoCount فيديو • $audioCount صوت" +
+                            if (totalBytes > 0L) " • ${formatBytes(totalBytes)}" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             if (hasFinished) {
                 TextButton(onClick = viewModel::clearFinishedTasks) {
@@ -343,6 +364,15 @@ fun DownloadsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { pickFileLauncher.launch(arrayOf("video/*", "audio/*")) }) {
+                            Text("الدخول إلى الملفات")
+                        }
+                        AssistChip(
+                            onClick = { pickFolderLauncher.launch(null) },
+                            label = { Text("اختيار مجلد") }
+                        )
+                    }
                 }
             }
         } else {
@@ -411,10 +441,25 @@ fun DownloadsScreen(
                             OutlinedTextField(
                                 value = libraryQuery,
                                 onValueChange = { libraryQuery = it },
-                                placeholder = { Text("ابحث في المكتبة…") },
+                                placeholder = { Text("ابحث بالاسم أو القناة/المجلد…") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = VeloGold)
+                                },
+                                trailingIcon = if (libraryQuery.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { libraryQuery = "" }) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "مسح البحث")
+                                        }
+                                    }
+                                } else null,
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            Text(
+                                text = "اضغط مطولاً على أي مقطع للمشاركة أو إعادة التسمية أو الحذف",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Row(
                                 modifier = Modifier
@@ -475,9 +520,9 @@ fun DownloadsScreen(
                         }
                         gridItems(itemsInFolder, key = { "local-" + it.uriString }) { item ->
                             if (libraryViewMode == LibraryViewMode.GRID) {
-                                LocalMediaGridCard(item = item, onPlay = { playLocalItem(item) })
+                                LocalMediaGridCard(item = item, onPlay = { playLocalItem(item) }, onLongPress = { menuItem = item })
                             } else {
-                                LocalMediaCard(item = item, onPlay = { playLocalItem(item) })
+                                LocalMediaCard(item = item, onPlay = { playLocalItem(item) }, onLongPress = { menuItem = item })
                             }
                         }
                     }
@@ -497,6 +542,91 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
+
+    // Long-press actions for a library file: play / share / rename / delete
+    menuItem?.let { item ->
+        AlertDialog(
+            onDismissRequest = { menuItem = null },
+            title = { Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column {
+                    TextButton(onClick = { menuItem = null; playLocalItem(item) }) { Text("تشغيل") }
+                    TextButton(onClick = { menuItem = null; shareLocalItem(context, item) }) { Text("مشاركة") }
+                    TextButton(onClick = { menuItem = null; renameTarget = item }) { Text("إعادة تسمية") }
+                    TextButton(onClick = { menuItem = null; deleteTarget = item }) {
+                        Text("حذف من الهاتف", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { menuItem = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    renameTarget?.let { item ->
+        var draft by remember(item.uriString) { mutableStateOf(item.name) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("إعادة تسمية الملف") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    renameTarget = null
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            LocalLibrary.renameItem(context, item, draft)
+                        }
+                        Toast.makeText(
+                            context,
+                            if (ok) "تمت إعادة التسمية" else "تعذر إعادة التسمية — الملف محمي أو الاسم مستعمل",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        if (ok) viewModel.refreshLocalLibrary()
+                    }
+                }) { Text("حفظ الاسم") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    deleteTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("حذف الملف من الهاتف؟") },
+            text = { Text("سيتم حذف «${item.name}» نهائياً من الهاتف، ماشي غير من المكتبة.") },
+            confirmButton = {
+                Button(onClick = {
+                    deleteTarget = null
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            LocalLibrary.deleteItem(context, item)
+                        }
+                        Toast.makeText(
+                            context,
+                            if (ok) "تم حذف الملف" else "تعذر حذف الملف — أندرويد رفض الحذف",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        if (ok) viewModel.refreshLocalLibrary()
+                    }
+                }) { Text("حذف نهائياً") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("إلغاء") }
+            }
+        )
     }
 
     inspectedErrorTask?.let { failedTask ->
@@ -909,15 +1039,16 @@ private fun LocalThumbnail(item: LocalMediaItem, modifier: Modifier = Modifier) 
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LocalMediaGridCard(item: LocalMediaItem, onPlay: () -> Unit) {
+private fun LocalMediaGridCard(item: LocalMediaItem, onPlay: () -> Unit, onLongPress: () -> Unit = {}) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onPlay() }
+            .combinedClickable(onClick = { onPlay() }, onLongClick = { onLongPress() })
     ) {
         Column {
             LocalThumbnail(
@@ -953,15 +1084,16 @@ private fun LocalMediaGridCard(item: LocalMediaItem, onPlay: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LocalMediaCard(item: LocalMediaItem, onPlay: () -> Unit) {
+private fun LocalMediaCard(item: LocalMediaItem, onPlay: () -> Unit, onLongPress: () -> Unit = {}) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onPlay() }
+            .combinedClickable(onClick = { onPlay() }, onLongClick = { onLongPress() })
     ) {
         Row(
             modifier = Modifier.padding(10.dp),
@@ -1056,5 +1188,26 @@ private fun shareMediaFile(context: Context, task: DownloadTask) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "مشاركة الملف"))
+    }
+}
+
+
+private fun shareLocalItem(context: Context, item: LocalMediaItem) {
+    val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return
+    val shareUri = if (uri.scheme == "file") {
+        val file = uri.path?.let { File(it) } ?: return
+        runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull() ?: return
+    } else uri
+    runCatching {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = item.mimeType.ifBlank { "*/*" }
+            putExtra(Intent.EXTRA_STREAM, shareUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "مشاركة الملف"))
+    }.onFailure {
+        Toast.makeText(context, "تعذرت مشاركة هذا الملف", Toast.LENGTH_SHORT).show()
     }
 }

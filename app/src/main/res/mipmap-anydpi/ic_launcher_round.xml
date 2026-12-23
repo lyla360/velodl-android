@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Legacy (pre-API 26) VeloDL launcher icon: vector recreation of velodl-icon-1024.png.
+     Vector form is used because the GitHub connector snapshot push is UTF-8 only and
+     cannot carry binary PNG mipmaps; the adaptive icon covers API 26+. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#0A1F44" android:pathData="M54,4 C81.6,4 104,26.4 104,54 C104,81.6 81.6,104 54,104 C26.4,104 4,81.6 4,54 C4,26.4 26.4,4 54,4 Z" />
+    <path android:fillColor="#00D5F5" android:pathData="M14,56 L28,56 L26,60 L12,60 Z" />
+    <path android:fillColor="#00D5F5" android:pathData="M17,65 L31,65 L29,69 L15,69 Z" />
+    <path android:fillColor="#00D5F5" android:pathData="M28,30 L62,54 L35,79 C33.4,80.2 31,79.2 31,77.2 L31,34.4 C31,32 26.4,28.8 28,30 Z" />
+    <path android:fillColor="#FFD400" android:pathData="M68,26 L88,26 C89.8,26 90.9,27.9 90,29.5 L61,91.5 C60.1,93.4 57.6,93.8 56.1,92.3 L39,76 C37.2,74.3 38.4,71.2 40.9,71.2 L52.5,71.2 L64.8,28.2 C65.2,26.9 66.3,26 68,26 Z" />
+    <path android:fillColor="#FFD400" android:pathData="M76,64 L94,64 L92,68 L74,68 Z" />
+    <path android:fillColor="#FFD400" android:pathData="M71,73 L89,73 L87,77 L69,77 Z" />
+</vector>

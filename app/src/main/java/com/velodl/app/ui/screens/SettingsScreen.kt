@@ -3,8 +3,11 @@ package com.velodl.app.ui.screens
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -54,11 +57,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.velodl.app.BuildConfig
+import com.velodl.app.R
 import com.velodl.app.data.AppSettings
 import com.velodl.app.data.AudioContainer
 import com.velodl.app.data.QualityPreset
@@ -121,8 +129,55 @@ fun SettingsScreen(
             )
         }
 
+        // App identity header: new launcher icon + version, in the app's own colors
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFF0A1F44),
+            border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF0A1F44), Color(0xFF12315F), Color(0xFF071633))
+                        )
+                    )
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_launcher_legacy),
+                    contentDescription = "أيقونة VeloDL",
+                    modifier = Modifier
+                        .size(58.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = "VeloDL",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "محمّل ومشغّل ومكتبة في تطبيق واحد",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
+                    Text(
+                        text = "الإصدار ${BuildConfig.VERSION_NAME} • yt-dlp $ytDlpVersion",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VeloGold,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
         // 1. General (Matches Snaptube Screenshot 2)
-        SettingsGroupSection(title = "عام (General)") {
+        SettingsGroupSection(title = "عام", subtitle = "التحميل، Wi-Fi، الجودة والمظهر") {
             SettingsToggleRow(
                 icon = AppIcons.Overlay,
                 title = "العرض فوق التطبيقات (Display over app)",
@@ -328,7 +383,7 @@ fun SettingsScreen(
         }
 
         // 2. Download Tools (Matches Snaptube Screenshot 2!)
-        SettingsGroupSection(title = "أدوات التحميل (Download tools)") {
+        SettingsGroupSection(title = "أدوات التحميل", subtitle = "واتساب، الخزنة، التحويل وقوائم التشغيل") {
             SettingsActionRow(
                 icon = AppIcons.Download,
                 title = "حافظ حالات واتساب (WhatsApp status saver)",
@@ -359,7 +414,7 @@ fun SettingsScreen(
         }
 
         // 3. Engine & Embedded PWA Browser
-        SettingsGroupSection(title = "المحرك والتطبيقات المدمجة (yt-dlp & PWA)") {
+        SettingsGroupSection(title = "المحرك والتطبيقات المدمجة", subtitle = "yt-dlp، حجب الإعلانات والكوكيز") {
             SettingsToggleRow(
                 icon = AppIcons.Shield,
                 title = "حاجب الإعلانات في التطبيقات المدمجة",
@@ -439,7 +494,7 @@ fun SettingsScreen(
         }
 
         // 4. Smart Organize (v3.2): clipboard detection, dedupe archive, channel folders, storage
-        SettingsGroupSection(title = "التنظيم الذكي (Smart Organize)") {
+        SettingsGroupSection(title = "التنظيم الذكي", subtitle = "كشف الروابط، منع التكرار، المجلدات والتخزين") {
             SettingsToggleRow(
                 icon = AppIcons.Paste,
                 title = "كشف الروابط في الحافظة",
@@ -468,7 +523,7 @@ fun SettingsScreen(
         }
 
         // 5. Info
-        SettingsGroupSection(title = "معلومات (Info)") {
+        SettingsGroupSection(title = "معلومات", subtitle = "مسار الحفظ وحول التطبيق") {
             SettingsActionRow(
                 icon = AppIcons.Folder,
                 title = "مسار الحفظ",
@@ -523,15 +578,36 @@ fun SettingsScreen(
 @Composable
 private fun SettingsGroupSection(
     title: String,
+    subtitle: String? = null,
     content: @Composable () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.padding(horizontal = 4.dp)
-        )
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 4.dp, height = 30.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(VeloGold)
+            )
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -559,12 +635,20 @@ private fun SettingsActionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(21.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(VeloGold.copy(alpha = 0.13f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = VeloGold,
+                modifier = Modifier.size(20.dp)
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) {
@@ -602,12 +686,20 @@ private fun SettingsToggleRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(21.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(VeloGold.copy(alpha = 0.13f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = VeloGold,
+                modifier = Modifier.size(20.dp)
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) {

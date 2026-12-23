@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -76,6 +77,8 @@ import com.velodl.app.data.DEFAULT_PWA_APPS
 import com.velodl.app.data.MUSIC_PWA_APPS
 import com.velodl.app.data.PwaApp
 import com.velodl.app.ui.components.AppIcons
+import com.velodl.app.ui.components.PlatformIcon
+import com.velodl.app.ui.components.PlatformIconById
 import com.velodl.app.ui.components.PwaWebAppView
 import com.velodl.app.ui.state.MainViewModel
 import com.velodl.app.ui.theme.VeloGold
@@ -189,6 +192,7 @@ fun HomeScreen(
                     isUpdatingEngine = isUpdatingEngine,
                     viewModel = viewModel,
                     onOpenYouTubeTab = { onSelectedSubTabChange(1) },
+                    onLaunchPwa = viewModel::launchStandalonePwa,
                     modifier = Modifier.weight(1f)
                 )
 
@@ -353,6 +357,7 @@ private fun SnaptubeSearchHeroView(
     isUpdatingEngine: Boolean,
     viewModel: MainViewModel,
     onOpenYouTubeTab: () -> Unit,
+    onLaunchPwa: (PwaApp) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val clipboard = LocalClipboardManager.current
@@ -482,6 +487,45 @@ private fun SnaptubeSearchHeroView(
             }
         }
 
+        Spacer(Modifier.height(20.dp))
+
+        // Supported download sources, each with its own platform icon.
+        // Tapping one opens that platform inside VeloDL (YouTube opens its tab).
+        Text(
+            text = "مواقع التحميل المدعومة",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            DEFAULT_PWA_APPS.forEach { app ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            if (app.id == "yt") onOpenYouTubeTab() else onLaunchPwa(app)
+                        }
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                ) {
+                    PlatformIcon(app = app, size = 52.dp)
+                    Text(
+                        text = app.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         Spacer(Modifier.height(18.dp))
 
         // Subtle Smart Clipboard Detection Pill (appears only when a URL is copied)
@@ -537,18 +581,7 @@ private fun SnaptubeSearchHeroView(
 private fun TiltedSocialMosaicBackground(modifier: Modifier = Modifier) {
     val bgColor = MaterialTheme.colorScheme.background
     val mosaicBadges = listOf(
-        Pair("f", Color(0xFF1877F2)),
-        Pair("▶", Color(0xFFFF0000)),
-        Pair("IG", Color(0xFFE1306C)),
-        Pair("♪", Color(0xFF111111)),
-        Pair("X", Color(0xFF1E293B)),
-        Pair("WA", Color(0xFF25D366)),
-        Pair("SC", Color(0xFFFF5500)),
-        Pair("VM", Color(0xFF1AB7EA)),
-        Pair("RD", Color(0xFFFF4500)),
-        Pair("▶", Color(0xFFE52D27)),
-        Pair("f", Color(0xFF1877F2)),
-        Pair("IG", Color(0xFFDD2A7B))
+        "fb", "yt", "ig", "tt", "x", "wa", "sc", "vm", "rd", "ytm", "fb", "ig"
     )
 
     Box(
@@ -567,21 +600,8 @@ private fun TiltedSocialMosaicBackground(modifier: Modifier = Modifier) {
         ) {
             mosaicBadges.chunked(4).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    row.forEach { (badge, color) ->
-                        Box(
-                            modifier = Modifier
-                                .size(68.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(color),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = badge,
-                                color = Color.White,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
+                    row.forEach { platformId ->
+                        PlatformIconById(platformId = platformId, size = 68.dp)
                     }
                 }
             }
@@ -802,21 +822,7 @@ private fun PwaAppTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(50.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(pwa.accentHex))
-                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = pwa.badge,
-                color = Color.White,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.ExtraBold
-            )
-        }
+        PlatformIcon(app = pwa, size = 54.dp)
         Text(
             text = pwa.name,
             style = MaterialTheme.typography.labelSmall,
