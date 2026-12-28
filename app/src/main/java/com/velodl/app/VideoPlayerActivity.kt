@@ -200,12 +200,16 @@ class VideoPlayerActivity : ComponentActivity() {
         val filePath = intent.getStringExtra(EXTRA_FILE_PATH)
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "مشغّل VeloDL"
 
-        // Load queue extras if launched from a folder/library/downloads list
+        // Load queue from in-memory holder first (prevents TransactionTooLargeException on 67+ videos)
+        val qIndex = intent.getIntExtra(EXTRA_QUEUE_INDEX, 0)
+        val heldQueue = pendingQueue
         val qUris = intent.getStringArrayListExtra(EXTRA_QUEUE_URIS)
         val qPaths = intent.getStringArrayListExtra(EXTRA_QUEUE_PATHS)
         val qTitles = intent.getStringArrayListExtra(EXTRA_QUEUE_TITLES)
-        val qIndex = intent.getIntExtra(EXTRA_QUEUE_INDEX, 0)
-        if (!qUris.isNullOrEmpty() && qTitles != null && qTitles.size == qUris.size) {
+        if (!heldQueue.isNullOrEmpty() && intent.getBooleanExtra(EXTRA_USE_QUEUE_HOLDER, false)) {
+            queueItems = heldQueue
+            currentQueueIndex = qIndex.coerceIn(0, queueItems.lastIndex)
+        } else if (!qUris.isNullOrEmpty() && qTitles != null && qTitles.size == qUris.size) {
             queueItems = qUris.mapIndexed { i, u ->
                 PlayerQueueItem(
                     uriString = u,
@@ -366,6 +370,9 @@ class VideoPlayerActivity : ComponentActivity() {
                         if (rememberSpeedState) {
                             prefs.edit().putFloat("last_playback_speed", sp).apply()
                         }
+                    },
+                    onHeartbeatSave = { posMs, durMs ->
+                        persistPosition(currentMediaKey, posMs, durMs, forceCompleted = false, sync = false)
                     },
                     onTranslateSubtitleAi = { triggerAiSubtitleTranslation() },
                     onToggleRotate = { toggleOrientation() },
@@ -781,20 +788,31 @@ class VideoPlayerActivity : ComponentActivity() {
     private fun positionKey(key: String): String = "pos_${key.hashCode()}"
     private fun progressFractionKey(key: String): String = "prog_${key.hashCode()}"
 
-    private fun savePlaybackPosition(forceCompleted: Boolean = false) {
+    private fun savePlaybackPosition(forceCompleted: Boolean = false, sync: Boolean = false) {
         val player = exoPlayer ?: return
-        if (currentMediaKey.isBlank()) return
-        val dur = player.duration
-        val pos = player.currentPosition
-        if (dur > 5_000L) {
-            val completed = forceCompleted || pos >= (dur * 0.95f).toLong()
-            val saved = if (completed) 0L else pos.coerceAtLeast(0L)
-            val fraction = if (completed) 1f else (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-            prefs.edit()
-                .putLong(positionKey(currentMediaKey), saved)
-                .putFloat(progressFractionKey(currentMediaKey), fraction)
-                .apply()
-        }
+        persistPosition(currentMediaKey, player.currentPosition, player.duration, forceCompleted, sync)
+    }
+
+    private fun persistPosition(
+        mediaKey: String,
+        posMs: Long,
+        durMs: Long,
+        forceCompleted: Boolean,
+        sync: Boolean
+    ) {
+        if (mediaKey.isBlank() || durMs <= 5_000L) return
+        val completed = forceCompleted || posMs >= (durMs * 0.96f).toLong()
+        val saved = if (completed) 0L else posMs.coerceAtLeast(0L)
+        val fraction = if (completed) 1f else (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+        val editor = prefs.edit()
+            .putLong(positionKey(mediaKey), saved)
+            .putFloat(progressFractionKey(mediaKey), fraction)
+        if (sync) editor.commit() else editor.apply()
+    }
+
+    override fun onPause() {
+        savePlaybackPosition(sync = true)
+        super.onPause()
     }
 
     override fun onUserLeaveHint() {
@@ -814,14 +832,14 @@ class VideoPlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        savePlaybackPosition()
+        savePlaybackPosition(sync = true)
         if (!inPipMode) {
             exoPlayer?.pause()
         }
     }
 
     override fun onDestroy() {
-        savePlaybackPosition()
+        savePlaybackPosition(sync = true)
         runCatching { loudnessEnhancer?.release() }
         loudnessEnhancer = null
         exoPlayer?.release()
@@ -867,8 +885,13 @@ class VideoPlayerActivity : ComponentActivity() {
         private const val EXTRA_QUEUE_PATHS = "extra_queue_paths"
         private const val EXTRA_QUEUE_TITLES = "extra_queue_titles"
         private const val EXTRA_QUEUE_INDEX = "extra_queue_index"
+        private const val EXTRA_USE_QUEUE_HOLDER = "extra_use_queue_holder"
+
+        @Volatile
+        private var pendingQueue: List<PlayerQueueItem>? = null
 
         fun launch(context: Context, uriString: String?, filePath: String?, title: String) {
+            pendingQueue = null
             val intent = Intent(context, VideoPlayerActivity::class.java).apply {
                 putExtra(EXTRA_MEDIA_URI, uriString)
                 putExtra(EXTRA_FILE_PATH, filePath)
@@ -881,14 +904,13 @@ class VideoPlayerActivity : ComponentActivity() {
             if (items.isEmpty()) return
             val idx = startIndex.coerceIn(0, items.lastIndex)
             val current = items[idx]
+            pendingQueue = items.toList()
             val intent = Intent(context, VideoPlayerActivity::class.java).apply {
                 putExtra(EXTRA_MEDIA_URI, current.uriString)
                 putExtra(EXTRA_FILE_PATH, current.filePath)
                 putExtra(EXTRA_TITLE, current.title)
-                putStringArrayListExtra(EXTRA_QUEUE_URIS, ArrayList(items.map { it.uriString }))
-                putStringArrayListExtra(EXTRA_QUEUE_PATHS, ArrayList(items.map { it.filePath.orEmpty() }))
-                putStringArrayListExtra(EXTRA_QUEUE_TITLES, ArrayList(items.map { it.title }))
                 putExtra(EXTRA_QUEUE_INDEX, idx)
+                putExtra(EXTRA_USE_QUEUE_HOLDER, true)
             }
             context.startActivity(intent)
         }
@@ -923,6 +945,7 @@ private fun ProVideoPlayerScreen(
     onSelectQueueIndex: (Int) -> Unit,
     onToggleAutoPlayNext: () -> Unit,
     onSpeedChanged: (Float) -> Unit,
+    onHeartbeatSave: (posMs: Long, durMs: Long) -> Unit = { _, _ -> },
     onTranslateSubtitleAi: () -> Unit,
     onToggleRotate: () -> Unit,
     onEnterPip: () -> Unit,
@@ -1024,12 +1047,20 @@ private fun ProVideoPlayerScreen(
         }
         player.addListener(listener)
         try {
+            var lastSaveWallMs = 0L
             while (true) {
                 isPlaying = player.isPlaying
                 val cur = player.currentPosition.coerceAtLeast(0L)
                 positionMs = cur
                 val dur = player.duration
                 if (dur > 0L) durationMs = dur
+
+                // Periodic checkpoint every 5s so crashes/OOM kills never reset playback to 00:00
+                val nowWall = System.currentTimeMillis()
+                if (isPlaying && dur > 5_000L && nowWall - lastSaveWallMs >= 5_000L) {
+                    lastSaveWallMs = nowWall
+                    onHeartbeatSave(cur, dur)
+                }
 
                 // Enforce A-B Loop
                 val a = loopStartMs

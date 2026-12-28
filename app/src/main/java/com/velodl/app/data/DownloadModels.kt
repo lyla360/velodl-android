@@ -252,5 +252,6 @@ data class AppSettings(
     val aiAutoTranslateSrt: Boolean = false,
     val aiAutoOrganizeOnDownload: Boolean = true,
     val aiChatAutoDownload: Boolean = false,
+    val aiFreeModelsOnly: Boolean = true,
     val aiWifiOnly: Boolean = true
 )

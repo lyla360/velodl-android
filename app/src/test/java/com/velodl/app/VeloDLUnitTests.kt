@@ -182,4 +182,12 @@ class AiActionParserTest {
         assertEquals("https://opencode.ai/zen/v1", AiClient.normalizeBaseUrl("opencode.ai/zen/v1/chat/completions"))
         assertEquals("http://localhost:8080/v1", AiClient.normalizeBaseUrl("http://localhost:8080/v1/models/"))
     }
+
+    @Test
+    fun isFreeOpenAiModel_detectsOpenRouterAndZeroPricing() {
+        assertTrue(AiClient.isFreeOpenAiModel("meta-llama/llama-3.3-70b-instruct:free"))
+        assertTrue(AiClient.isFreeOpenAiModel("deepseek/deepseek-r1", "0", "0"))
+        assertTrue(AiClient.isFreeOpenAiModel("big-pickle"))
+        assertFalse(AiClient.isFreeOpenAiModel("openai/gpt-4o", "0.0000025", "0.00001"))
+    }
 }

@@ -62,6 +62,7 @@ class SettingsRepository(private val context: Context) {
         val AI_AUTO_TRANSLATE_SRT = booleanPreferencesKey("ai_auto_translate_srt")
         val AI_AUTO_ORGANIZE_ON_DOWNLOAD = booleanPreferencesKey("ai_auto_organize_on_download")
         val AI_CHAT_AUTO_DOWNLOAD = booleanPreferencesKey("ai_chat_auto_download")
+        val AI_FREE_MODELS_ONLY = booleanPreferencesKey("ai_free_models_only")
         val AI_WIFI_ONLY = booleanPreferencesKey("ai_wifi_only")
     }
 
@@ -132,6 +133,7 @@ class SettingsRepository(private val context: Context) {
             aiAutoTranslateSrt = prefs[Keys.AI_AUTO_TRANSLATE_SRT] ?: false,
             aiAutoOrganizeOnDownload = prefs[Keys.AI_AUTO_ORGANIZE_ON_DOWNLOAD] ?: true,
             aiChatAutoDownload = prefs[Keys.AI_CHAT_AUTO_DOWNLOAD] ?: false,
+            aiFreeModelsOnly = prefs[Keys.AI_FREE_MODELS_ONLY] ?: true,
             aiWifiOnly = prefs[Keys.AI_WIFI_ONLY] ?: true
         )
     }
@@ -291,6 +293,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateAiChatAutoDownload(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AI_CHAT_AUTO_DOWNLOAD] = enabled }
+    }
+
+    suspend fun updateAiFreeModelsOnly(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AI_FREE_MODELS_ONLY] = enabled }
     }
 
     suspend fun updateAiAutoTranslateTitles(enabled: Boolean) {

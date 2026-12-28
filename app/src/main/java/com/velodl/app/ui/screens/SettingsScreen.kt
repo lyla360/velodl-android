@@ -904,12 +904,50 @@ private fun AiSettingsSection(
         }
     }
 
-    SettingsGroupSection(title = "OpenCode / OpenAI-Compatible") {
+    SettingsGroupSection(title = "OpenRouter / OpenCode / Free AI") {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = "يعمل مع OpenCode Free/Zen أو أي خادم متوافق مع OpenAI (مثل OmniRoute)",
+                text = "اختر مزوّداً جاهزاً بنقرة واحدة أو الصق أي Base URL متوافق مع OpenAI:",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = openCodeUrlDraft.contains("openrouter.ai", ignoreCase = true),
+                    onClick = {
+                        openCodeUrlDraft = AiClient.OPENROUTER_BASE_URL
+                        viewModel.updateOpenCodeBaseUrl(AiClient.OPENROUTER_BASE_URL)
+                        viewModel.showMessage("تم اختيار OpenRouter — اضغط جلب النماذج المجانية")
+                    },
+                    label = { Text("OpenRouter مجاني", style = MaterialTheme.typography.labelSmall) }
+                )
+                FilterChip(
+                    selected = openCodeUrlDraft.contains("pollinations.ai", ignoreCase = true),
+                    onClick = {
+                        openCodeUrlDraft = AiClient.POLLINATIONS_BASE_URL
+                        openCodeModelDraft = "openai"
+                        viewModel.updateOpenCodeBaseUrl(AiClient.POLLINATIONS_BASE_URL)
+                        viewModel.updateOpenCodeModel("openai")
+                        viewModel.showMessage("تم اختيار Pollinations (بدون مفتاح)")
+                    },
+                    label = { Text("Pollinations بلا مفتاح", style = MaterialTheme.typography.labelSmall) }
+                )
+                FilterChip(
+                    selected = openCodeUrlDraft.contains("opencode.ai", ignoreCase = true),
+                    onClick = {
+                        openCodeUrlDraft = AiClient.DEFAULT_OPENCODE_BASE_URL
+                        openCodeModelDraft = AiClient.DEFAULT_OPENCODE_MODEL
+                        viewModel.updateOpenCodeBaseUrl(AiClient.DEFAULT_OPENCODE_BASE_URL)
+                        viewModel.updateOpenCodeModel(AiClient.DEFAULT_OPENCODE_MODEL)
+                    },
+                    label = { Text("OpenCode Zen", style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+            SwitchSettingRow(
+                title = "جلب النماذج المجانية فقط (:free)",
+                subtitle = "يُصفّي نماذج OpenRouter وOpenCode لإظهار المجانية فقط",
+                checked = settings.aiFreeModelsOnly,
+                onCheckedChange = viewModel::updateAiFreeModelsOnly
             )
             OutlinedTextField(
                 value = openCodeUrlDraft,

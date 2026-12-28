@@ -321,6 +321,7 @@ class YtDlpEngine(private val context: Context) {
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Result<ExportedMedia> = withContext(Dispatchers.IO) {
         val stagingDir = MediaExporter.createStagingDir(context, processId)
+        var shouldCleanupStaging = false
         try {
             ensureInitialized()
             val mergedCookies = BrowserCookieBridge.buildMergedCookies(
@@ -373,8 +374,12 @@ class YtDlpEngine(private val context: Context) {
                     IllegalStateException("اكتمل التنفيذ ولكن لم يتم العثور على ملف وسائط ناتج.")
                 })
 
+            shouldCleanupStaging = true
             Result.success(exported)
         } catch (e: Throwable) {
+            if (e is AlreadyDownloadedException) {
+                shouldCleanupStaging = true
+            }
             // Smart YouTube subtitle 429 fallback: never fail the entire video just because YouTube rate-limited subtitles!
             val msg = e.message.orEmpty()
             val isSubtitleError = e !is CancellationException && config.downloadSubtitles && (
@@ -397,7 +402,10 @@ class YtDlpEngine(private val context: Context) {
                     smartOrganizer = smartOrganizer,
                     onProgress = onProgress
                 )
-                if (manualOnlyResult.isSuccess) return@withContext manualOnlyResult
+                if (manualOnlyResult.isSuccess) {
+                    shouldCleanupStaging = true
+                    return@withContext manualOnlyResult
+                }
 
                 ensureActive()
                 onProgress(5f, -1L, "YouTube يقيّد الترجمات الآن (429) — جاري تحميل الفيديو بدون ترجمة...")
@@ -413,6 +421,7 @@ class YtDlpEngine(private val context: Context) {
                     onProgress = onProgress
                 )
                 if (videoOnlyResult.isSuccess) {
+                    shouldCleanupStaging = true
                     val exp = videoOnlyResult.getOrThrow()
                     return@withContext Result.success(
                         exp.copy(displayPath = "${exp.displayPath} (بدون ترجمة — تقييد YouTube 429)")
@@ -421,7 +430,10 @@ class YtDlpEngine(private val context: Context) {
             }
             Result.failure(e)
         } finally {
-            runCatching { stagingDir.deleteRecursively() }
+            // Preserve .part files across crashes, pauses, Wi-Fi drops, and retries so downloads resume!
+            if (shouldCleanupStaging) {
+                runCatching { stagingDir.deleteRecursively() }
+            }
         }
     }
 

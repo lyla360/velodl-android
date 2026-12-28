@@ -965,7 +965,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = app.aiClient.listAvailableModels(
                 provider = provider,
                 apiKeyOverride = keyOverride,
-                baseUrlOverride = baseUrlOverride.ifBlank { settings.value.opencodeBaseUrl }
+                baseUrlOverride = baseUrlOverride.ifBlank { settings.value.opencodeBaseUrl },
+                freeOnly = settings.value.aiFreeModelsOnly
             )
             _isAiBusy.value = false
             res.fold(
@@ -1036,6 +1037,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateAiAutoTranslateSrt(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiAutoTranslateSrt(enabled) }
     fun updateAiAutoOrganizeOnDownload(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiAutoOrganizeOnDownload(enabled) }
     fun updateAiChatAutoDownload(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiChatAutoDownload(enabled) }
+    fun updateAiFreeModelsOnly(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiFreeModelsOnly(enabled) }
     fun updateAiWifiOnly(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiWifiOnly(enabled) }
     fun resetAiUsage() {
         app.aiMetadataStore.resetUsage()

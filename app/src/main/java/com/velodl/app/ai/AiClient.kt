@@ -157,7 +157,8 @@ class AiClient(
     fun listAvailableModels(
         provider: AiProvider,
         apiKeyOverride: String,
-        baseUrlOverride: String = DEFAULT_OPENCODE_BASE_URL
+        baseUrlOverride: String = DEFAULT_OPENCODE_BASE_URL,
+        freeOnly: Boolean = true
     ): Result<List<String>> = runCatching {
         val key = apiKeyOverride.trim().ifBlank {
             when (provider) {
@@ -220,17 +221,35 @@ class AiClient(
             }
             AiProvider.OPENCODE -> {
                 val cleanBase = normalizeBaseUrl(baseUrlOverride)
-                val headers = if (key.isNotBlank()) mapOf("Authorization" to "Bearer $key") else emptyMap()
+                val headers = buildMap {
+                    if (key.isNotBlank()) put("Authorization", "Bearer $key")
+                    if (cleanBase.contains("openrouter.ai", ignoreCase = true)) {
+                        put("HTTP-Referer", "https://github.com/lyla360/velodl-android")
+                        put("X-Title", "VeloDL")
+                    }
+                }
                 val raw = getJson("$cleanBase/models", headers)
                 val arr = JSONObject(raw).optJSONArray("data") ?: JSONArray()
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val id = obj.optString("id").trim()
-                        if (id.isNotBlank()) add(id)
+                val allModels = mutableListOf<String>()
+                val freeModels = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    if (id.isBlank()) continue
+                    if (id.contains("embed", true) || id.contains("whisper", true) || id.contains("tts", true) || id.contains("guard", true)) {
+                        continue
                     }
-                }.distinct().sortedWith(
-                    compareByDescending<String> { it.contains("free", true) || it.contains("flash", true) }
+                    allModels.add(id)
+                    val pricing = obj.optJSONObject("pricing")
+                    val promptPrice = pricing?.optString("prompt")?.trim()
+                    val completionPrice = pricing?.optString("completion")?.trim()
+                    if (isFreeOpenAiModel(id, promptPrice, completionPrice)) {
+                        freeModels.add(id)
+                    }
+                }
+                val chosen = if (freeOnly && freeModels.isNotEmpty()) freeModels else allModels
+                chosen.distinct().sortedWith(
+                    compareByDescending<String> { it.contains(":free", true) || it.contains("free", true) || it.contains("flash", true) }
                         .thenBy { it }
                 )
             }
@@ -313,10 +332,12 @@ class AiClient(
             put("messages", messages)
             put("temperature", temperature)
         }
-        val headers = if (apiKey.isNotBlank()) {
-            mapOf("Authorization" to "Bearer ${apiKey.trim()}")
-        } else {
-            emptyMap()
+        val headers = buildMap {
+            if (apiKey.isNotBlank()) put("Authorization", "Bearer ${apiKey.trim()}")
+            if (endpoint.contains("openrouter.ai", ignoreCase = true)) {
+                put("HTTP-Referer", "https://github.com/lyla360/velodl-android")
+                put("X-Title", "VeloDL")
+            }
         }
         val responseBody = postJson(
             urlStr = endpoint,
@@ -397,7 +418,20 @@ class AiClient(
         const val DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
         const val DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
         const val DEFAULT_OPENCODE_BASE_URL = "https://opencode.ai/zen/v1"
+        const val OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+        const val POLLINATIONS_BASE_URL = "https://text.pollinations.ai/openai"
         const val DEFAULT_OPENCODE_MODEL = "big-pickle"
+
+        /** Returns true if a model from OpenRouter/OpenCode/OpenAI-compatible /models is free. */
+        fun isFreeOpenAiModel(id: String, promptPrice: String? = null, completionPrice: String? = null): Boolean {
+            val lower = id.lowercase()
+            if (lower.endsWith(":free") || lower.contains("-free") || lower.contains("/free") || lower == "free" || lower == "big-pickle") {
+                return true
+            }
+            val pZero = promptPrice != null && (promptPrice.toDoubleOrNull() == 0.0)
+            val cZero = completionPrice != null && (completionPrice.toDoubleOrNull() == 0.0)
+            return pZero && cZero
+        }
 
         /** Cleans pasted OpenAI-compatible base URLs (adds https://, strips /chat/completions or /models). */
         fun normalizeBaseUrl(raw: String): String {
