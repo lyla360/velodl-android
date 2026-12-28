@@ -502,7 +502,7 @@ class VideoPlayerActivity : ComponentActivity() {
     private fun triggerAiSubtitleTranslation() {
         if (isTranslatingSubState) return
         val app = application as VeloDLApp
-        if (!app.aiKeyStore.hasAnyKey()) {
+        if (!app.aiMediaService.hasAnyConfiguredProvider(appSettingsSnapshot)) {
             Toast.makeText(this, "أضف مفتاح Gemini أو Groq من الإعدادات ← الذكاء الاصطناعي", Toast.LENGTH_LONG).show()
             return
         }

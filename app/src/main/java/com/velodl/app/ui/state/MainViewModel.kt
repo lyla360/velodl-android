@@ -1279,7 +1279,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun translateBatchTitlesWithAi(items: List<Pair<String, String>>) {
         if (_isAiBusy.value || items.isEmpty()) return
-        if (!app.aiKeyStore.hasAnyKey()) {
+        if (!app.aiMediaService.hasAnyConfiguredProvider(settings.value)) {
             emitMessage("أضف مفتاح Gemini أو Groq أولاً من الإعدادات")
             return
         }

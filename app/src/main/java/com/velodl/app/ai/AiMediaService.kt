@@ -33,15 +33,18 @@ class AiMediaService(
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
+    fun hasAnyConfiguredProvider(settings: AppSettings): Boolean =
+        keyStore.hasAnyKey() || settings.opencodeBaseUrl.trim().isNotBlank()
+
     suspend fun translateTitle(
         mediaKey: String,
         rawTitle: String,
         settings: AppSettings,
         force: Boolean = false
     ): Result<String> = withContext(Dispatchers.IO) {
-        if (!keyStore.hasAnyKey()) {
+        if (!hasAnyConfiguredProvider(settings)) {
             return@withContext Result.failure(
-                IllegalStateException("أضف مفتاح Gemini أو Groq أولاً من الإعدادات")
+                IllegalStateException("أضف مفتاح Gemini أو Groq أو رابط OpenCode أولاً من الإعدادات")
             )
         }
         val cleaned = SrtProcessor.cleanRawTitle(rawTitle)
@@ -87,9 +90,9 @@ $cleaned
         settings: AppSettings,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<File> = withContext(Dispatchers.IO) {
-        if (!keyStore.hasAnyKey()) {
+        if (!hasAnyConfiguredProvider(settings)) {
             return@withContext Result.failure(
-                IllegalStateException("أضف مفتاح Gemini أو Groq أولاً من الإعدادات")
+                IllegalStateException("أضف مفتاح Gemini أو Groq أو رابط OpenCode أولاً من الإعدادات")
             )
         }
         val cues = SrtProcessor.parseSrt(rawSrt)
@@ -178,8 +181,8 @@ $cleaned
         filePath: String?,
         settings: AppSettings
     ) {
-        if (!keyStore.hasAnyKey()) return
-        if (settings.aiWifiOnly && !isWifiConnected()) return
+        if (!hasAnyConfiguredProvider(settings)) return@withContext
+        if (settings.aiWifiOnly && !isWifiConnected()) return@withContext
 
         if (settings.aiAutoTranslateTitles) {
             runCatching { translateTitle(mediaKey, rawTitle, settings, force = false) }
@@ -211,7 +214,7 @@ $cleaned
         uploader: String,
         settings: AppSettings
     ): SmartRenamePlan? = withContext(Dispatchers.IO) {
-        if (!keyStore.hasAnyKey()) return@withContext null
+        if (!hasAnyConfiguredProvider(settings)) return@withContext null
         if (!settings.aiAutoOrganizeOnDownload) return@withContext null
         if (settings.aiWifiOnly && !isWifiConnected()) return@withContext null
 
@@ -254,9 +257,9 @@ $folderSummary
         items: List<LocalMediaItem>,
         settings: AppSettings
     ): Result<List<LibraryMoveProposal>> = withContext(Dispatchers.IO) {
-        if (!keyStore.hasAnyKey()) {
+        if (!hasAnyConfiguredProvider(settings)) {
             return@withContext Result.failure(
-                IllegalStateException("أضف مفتاح Gemini أو Groq أو OpenCode أولاً من الإعدادات")
+                IllegalStateException("أضف مفتاح Gemini أو Groq أو رابط OpenCode أولاً من الإعدادات")
             )
         }
         val batch = items.take(25)
@@ -325,9 +328,9 @@ $folderSummary
         userMessage: String,
         settings: AppSettings
     ): Result<AiChatIntent> = withContext(Dispatchers.IO) {
-        if (!keyStore.hasAnyKey()) {
+        if (!hasAnyConfiguredProvider(settings)) {
             return@withContext Result.failure(
-                IllegalStateException("أضف مفتاح Gemini أو Groq أو OpenCode أولاً من الإعدادات")
+                IllegalStateException("أضف مفتاح Gemini أو Groq أو رابط OpenCode أولاً من الإعدادات")
             )
         }
         val recent = history.takeLast(6).joinToString("\n") { msg ->

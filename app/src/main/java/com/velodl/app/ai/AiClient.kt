@@ -46,22 +46,25 @@ class AiClient(
         val geminiKey = keyStore.getGeminiKey()
         val groqKey = keyStore.getGroqKey()
         val opencodeKey = keyStore.getOpenCodeKey()
-        val normalizedOpenCodeUrl = opencodeBaseUrl.trim().trimEnd('/').ifBlank { DEFAULT_OPENCODE_BASE_URL }
+        val normalizedOpenCodeUrl = normalizeBaseUrl(opencodeBaseUrl)
 
         val chain = when (providerMode) {
-            AiProvider.GEMINI -> listOf(AiProvider.GEMINI to geminiKey)
-            AiProvider.GROQ -> listOf(AiProvider.GROQ to groqKey)
-            AiProvider.OPENCODE -> listOf(AiProvider.OPENCODE to opencodeKey)
+            AiProvider.GEMINI -> if (geminiKey.isNotBlank()) listOf(AiProvider.GEMINI to geminiKey) else emptyList()
+            AiProvider.GROQ -> if (groqKey.isNotBlank()) listOf(AiProvider.GROQ to groqKey) else emptyList()
+            AiProvider.OPENCODE -> if (normalizedOpenCodeUrl.isNotBlank()) listOf(AiProvider.OPENCODE to opencodeKey) else emptyList()
             AiProvider.AUTO -> buildList {
                 if (geminiKey.isNotBlank()) add(AiProvider.GEMINI to geminiKey)
                 if (groqKey.isNotBlank()) add(AiProvider.GROQ to groqKey)
-                if (opencodeKey.isNotBlank()) add(AiProvider.OPENCODE to opencodeKey)
+                // Always allow OpenCode / custom OpenAI-compatible URL even WITHOUT an API key (free endpoints!)
+                if (normalizedOpenCodeUrl.isNotBlank() && (opencodeKey.isNotBlank() || !normalizedOpenCodeUrl.equals(DEFAULT_OPENCODE_BASE_URL, ignoreCase = true))) {
+                    add(AiProvider.OPENCODE to opencodeKey)
+                }
             }
-        }.filter { it.second.isNotBlank() }
+        }
 
         if (chain.isEmpty()) {
             return Result.failure(
-                IllegalStateException("أضف مفتاح Gemini أو Groq أو OpenCode أولاً من الإعدادات → الذكاء الاصطناعي")
+                IllegalStateException("أضف مفتاح Gemini أو Groq أو رابط OpenCode/Custom أولاً من الإعدادات → الذكاء الاصطناعي")
             )
         }
 
@@ -122,11 +125,11 @@ class AiClient(
                 AiProvider.AUTO -> return Result.failure(IllegalArgumentException("اختر مزوداً محدداً للاختبار"))
             }
         }
-        if (key.isBlank()) {
+        if (provider != AiProvider.OPENCODE && key.isBlank()) {
             return Result.failure(IllegalStateException("أدخل المفتاح أولاً قبل الاختبار"))
         }
         val ping = "Reply with only the single word: OK"
-        val cleanBase = baseUrlOverride.trim().trimEnd('/').ifBlank { DEFAULT_OPENCODE_BASE_URL }
+        val cleanBase = normalizeBaseUrl(baseUrlOverride)
         val resolvedModel = model.ifBlank {
             when (provider) {
                 AiProvider.GEMINI -> DEFAULT_GEMINI_MODEL
@@ -216,7 +219,7 @@ class AiClient(
                 )
             }
             AiProvider.OPENCODE -> {
-                val cleanBase = baseUrlOverride.trim().trimEnd('/').ifBlank { DEFAULT_OPENCODE_BASE_URL }
+                val cleanBase = normalizeBaseUrl(baseUrlOverride)
                 val headers = if (key.isNotBlank()) mapOf("Authorization" to "Bearer $key") else emptyMap()
                 val raw = getJson("$cleanBase/models", headers)
                 val arr = JSONObject(raw).optJSONArray("data") ?: JSONArray()
@@ -395,6 +398,22 @@ class AiClient(
         const val DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
         const val DEFAULT_OPENCODE_BASE_URL = "https://opencode.ai/zen/v1"
         const val DEFAULT_OPENCODE_MODEL = "big-pickle"
+
+        /** Cleans pasted OpenAI-compatible base URLs (adds https://, strips /chat/completions or /models). */
+        fun normalizeBaseUrl(raw: String): String {
+            var u = raw.trim()
+            if (u.isBlank()) return DEFAULT_OPENCODE_BASE_URL
+            if (!u.startsWith("http://", ignoreCase = true) && !u.startsWith("https://", ignoreCase = true)) {
+                u = "https://$u"
+            }
+            u = u.trimEnd('/')
+            if (u.endsWith("/chat/completions", ignoreCase = true)) {
+                u = u.substring(0, u.length - "/chat/completions".length)
+            } else if (u.endsWith("/models", ignoreCase = true)) {
+                u = u.substring(0, u.length - "/models".length)
+            }
+            return u.trimEnd('/')
+        }
 
         val GEMINI_MODELS = listOf(
             "gemini-flash-latest",

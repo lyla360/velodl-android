@@ -278,7 +278,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun updateOpenCodeBaseUrl(url: String) {
-        context.dataStore.edit { it[Keys.OPENCODE_BASE_URL] = url.trim().ifBlank { com.velodl.app.ai.AiClient.DEFAULT_OPENCODE_BASE_URL } }
+        context.dataStore.edit { it[Keys.OPENCODE_BASE_URL] = com.velodl.app.ai.AiClient.normalizeBaseUrl(url) }
     }
 
     suspend fun updateOpenCodeModel(model: String) {

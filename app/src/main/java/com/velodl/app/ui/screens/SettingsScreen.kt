@@ -914,8 +914,17 @@ private fun AiSettingsSection(
             OutlinedTextField(
                 value = openCodeUrlDraft,
                 onValueChange = { openCodeUrlDraft = it },
-                label = { Text("Base URL") },
+                label = { Text("Base URL (مجاني أو مخصّص)") },
+                placeholder = { Text("https://opencode.ai/zen/v1") },
                 singleLine = true,
+                trailingIcon = {
+                    TextButton(onClick = {
+                        val cleaned = AiClient.normalizeBaseUrl(openCodeUrlDraft)
+                        openCodeUrlDraft = cleaned
+                        viewModel.updateOpenCodeBaseUrl(cleaned)
+                        viewModel.showMessage("تم حفظ Base URL")
+                    }) { Text("اعتماد") }
+                },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp)
             )
@@ -943,8 +952,10 @@ private fun AiSettingsSection(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
+                        val cleanedUrl = AiClient.normalizeBaseUrl(openCodeUrlDraft)
+                        openCodeUrlDraft = cleanedUrl
                         viewModel.saveOpenCodeKey(openCodeDraft)
-                        viewModel.updateOpenCodeBaseUrl(openCodeUrlDraft)
+                        viewModel.updateOpenCodeBaseUrl(cleanedUrl)
                         viewModel.updateOpenCodeModel(openCodeModelDraft)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = VeloGold, contentColor = VeloGoldOn),
@@ -952,12 +963,22 @@ private fun AiSettingsSection(
                 ) { Text("حفظ", fontWeight = FontWeight.Bold) }
                 OutlinedButton(
                     enabled = !isAiBusy,
-                    onClick = { viewModel.fetchAvailableModels(AiProvider.OPENCODE, openCodeDraft, openCodeUrlDraft) },
+                    onClick = {
+                        val cleanedUrl = AiClient.normalizeBaseUrl(openCodeUrlDraft)
+                        openCodeUrlDraft = cleanedUrl
+                        viewModel.updateOpenCodeBaseUrl(cleanedUrl)
+                        viewModel.fetchAvailableModels(AiProvider.OPENCODE, openCodeDraft, cleanedUrl)
+                    },
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("🔄 جلب النماذج") }
                 OutlinedButton(
                     enabled = !isAiBusy,
-                    onClick = { viewModel.testAiConnection(AiProvider.OPENCODE, openCodeDraft, openCodeModelDraft, openCodeUrlDraft) },
+                    onClick = {
+                        val cleanedUrl = AiClient.normalizeBaseUrl(openCodeUrlDraft)
+                        openCodeUrlDraft = cleanedUrl
+                        viewModel.updateOpenCodeBaseUrl(cleanedUrl)
+                        viewModel.testAiConnection(AiProvider.OPENCODE, openCodeDraft, openCodeModelDraft, cleanedUrl)
+                    },
                     shape = RoundedCornerShape(12.dp)
                 ) { Text("اختبار") }
             }

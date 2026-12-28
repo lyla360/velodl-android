@@ -2,6 +2,7 @@ package com.velodl.app
 
 import com.velodl.app.ai.AiActionParser
 import com.velodl.app.ai.AiChatIntent
+import com.velodl.app.ai.AiClient
 import com.velodl.app.ai.SrtProcessor
 import com.velodl.app.engine.AppUpdater
 import com.velodl.app.player.PlayerQueueLogic
@@ -174,5 +175,11 @@ class AiActionParserTest {
         assertEquals(1, map.size)
         assertEquals("دونغهوا", map[0]?.folderName)
         assertEquals("الحلقة 12", map[0]?.baseFileName)
+    }
+
+    @Test
+    fun normalizeBaseUrl_handlesSuffixesAndScheme() {
+        assertEquals("https://opencode.ai/zen/v1", AiClient.normalizeBaseUrl("opencode.ai/zen/v1/chat/completions"))
+        assertEquals("http://localhost:8080/v1", AiClient.normalizeBaseUrl("http://localhost:8080/v1/models/"))
     }
 }
