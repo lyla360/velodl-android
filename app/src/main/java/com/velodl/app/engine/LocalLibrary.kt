@@ -318,6 +318,45 @@ object LocalLibrary {
         }.getOrDefault(false)
     }
 
+    /**
+     * Moves a MediaStore item owned by VeloDL into Downloads/VeloDL/<subFolder>/ and renames it.
+     * Falls back cleanly to rename-only for SAF documents or plain files.
+     */
+    fun moveAndRenameItem(
+        context: Context,
+        item: LocalMediaItem,
+        targetSubFolder: String,
+        newName: String
+    ): Boolean {
+        val cleanName = newName.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_")
+            .ifBlank { item.name }
+        val cleanFolder = targetSubFolder.trim().split('/')
+            .map { it.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_") }
+            .filter { it.isNotBlank() && it != "." && it != ".." }
+            .joinToString("/")
+        val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            uri.scheme == "content" &&
+            !DocumentsContract.isDocumentUri(context, uri)
+        ) {
+            val relPath = if (cleanFolder.isBlank()) {
+                "${Environment.DIRECTORY_DOWNLOADS}/VeloDL"
+            } else {
+                "${Environment.DIRECTORY_DOWNLOADS}/VeloDL/$cleanFolder"
+            }
+            val updated = runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, cleanName)
+                    put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                }
+                context.contentResolver.update(uri, values, null, null) > 0
+            }.getOrDefault(false)
+            if (updated) return true
+        }
+        return if (cleanName != item.name) renameItem(context, item, cleanName) else false
+    }
+
     /** Deletes a library file; false when Android refuses the delete. */
     fun deleteItem(context: Context, item: LocalMediaItem): Boolean {
         val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return false

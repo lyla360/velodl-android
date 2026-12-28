@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.core.content.ContextCompat
+import com.velodl.app.ai.SmartRenamePlan
 import com.velodl.app.data.DownloadConfig
 import com.velodl.app.data.DownloadStatus
 import com.velodl.app.data.DownloadTask
@@ -46,6 +47,9 @@ class DownloadManager(
 
     /** Optional background hook invoked after a download completes (used by AiMediaService). */
     var onMediaCompleted: ((mediaKey: String, title: String, uri: Uri?, filePath: String?) -> Unit)? = null
+
+    /** Optional AI hook invoked right before exporting from staging to choose folder & clean filename. */
+    var smartOrganizer: (suspend (rawFileName: String, url: String, uploader: String) -> SmartRenamePlan?)? = null
     private val pausingForWifiIds = ConcurrentHashMap.newKeySet<String>()
     private val manualPauseIds = ConcurrentHashMap.newKeySet<String>()
     private val policyMutex = Mutex()
@@ -552,6 +556,9 @@ class DownloadManager(
                                 config = mergedConfig,
                                 cookiesContent = freshSettings.cookiesContent,
                                 autoSyncBrowserCookies = freshSettings.autoSyncBrowserCookies,
+                                smartOrganizer = { rawName, url ->
+                                    smartOrganizer?.invoke(rawName, url, initialTask.uploader)
+                                },
                                 onProgress = onProgressCallback
                             )
                         }
@@ -562,6 +569,9 @@ class DownloadManager(
                         config = mergedConfig,
                         cookiesContent = freshSettings.cookiesContent,
                         autoSyncBrowserCookies = freshSettings.autoSyncBrowserCookies,
+                        smartOrganizer = { rawName, url ->
+                            smartOrganizer?.invoke(rawName, url, initialTask.uploader)
+                        },
                         onProgress = onProgressCallback
                     )
                 }

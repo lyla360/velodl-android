@@ -1,5 +1,7 @@
 package com.velodl.app
 
+import com.velodl.app.ai.AiActionParser
+import com.velodl.app.ai.AiChatIntent
 import com.velodl.app.ai.SrtProcessor
 import com.velodl.app.engine.AppUpdater
 import com.velodl.app.player.PlayerQueueLogic
@@ -142,5 +144,35 @@ class PlayerQueueLogicTest {
         assertEquals(-20, acc.registerTap(-1, 2500L))
         // Expired window resets
         assertEquals(-10, acc.registerTap(-1, 4000L))
+    }
+}
+
+class AiActionParserTest {
+
+    @Test
+    fun parseChatIntent_searchWithCodeFence() {
+        val raw = "```json\n{\"action\":\"search\",\"query\":\"kotlin tutorial\",\"audio_only\":false,\"max_height\":720,\"reply\":\"حاضر!\"}\n```"
+        val intent = AiActionParser.parseChatIntent(raw, "ابحث عن شرح كوتلن")
+        assertTrue(intent is AiChatIntent.Search)
+        val search = intent as AiChatIntent.Search
+        assertEquals("kotlin tutorial", search.query)
+        assertEquals(720, search.maxHeight)
+    }
+
+    @Test
+    fun parseSmartRenamePlan_sanitizesFolderAndExtension() {
+        val raw = """{"folder":"برمجة/Kotlin","filename":"درس كوتلن 1.mp4","reason":"تعليم"}"""
+        val plan = AiActionParser.parseSmartRenamePlan(raw, "fallback.mp4")
+        assertEquals("برمجة Kotlin", plan?.folderName)
+        assertEquals("درس كوتلن 1", plan?.baseFileName)
+    }
+
+    @Test
+    fun parseBatchOrganization_parsesArray() {
+        val raw = """[{"id":0,"folder":"دونغهوا","name":"الحلقة 12"}]"""
+        val map = AiActionParser.parseBatchOrganization(raw)
+        assertEquals(1, map.size)
+        assertEquals("دونغهوا", map[0]?.folderName)
+        assertEquals("الحلقة 12", map[0]?.baseFileName)
     }
 }

@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import com.velodl.app.data.AppSettings
+import com.velodl.app.engine.LocalLibrary
+import com.velodl.app.engine.LocalMediaItem
 import com.velodl.app.engine.MediaExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -61,6 +63,8 @@ $cleaned
             providerMode = AiProvider.fromId(settings.aiProviderMode),
             geminiModel = settings.geminiModel,
             groqModel = settings.groqModel,
+            opencodeBaseUrl = settings.opencodeBaseUrl,
+            opencodeModel = settings.opencodeModel,
             temperature = 0.2
         )
 
@@ -108,6 +112,8 @@ $cleaned
                 providerMode = provider,
                 geminiModel = settings.geminiModel,
                 groqModel = settings.groqModel,
+                opencodeBaseUrl = settings.opencodeBaseUrl,
+                opencodeModel = settings.opencodeModel,
                 temperature = 0.15
             )
             val translatedBatch = res.getOrElse { err ->
@@ -193,6 +199,179 @@ $cleaned
                 }
             }
         }
+    }
+
+    /**
+     * Inspects existing folders and sample filenames inside Downloads/VeloDL, then asks AI
+     * to choose the best folder and a clean filename matching the folder's naming style.
+     */
+    suspend fun suggestFolderAndFileName(
+        rawFileName: String,
+        url: String,
+        uploader: String,
+        settings: AppSettings
+    ): SmartRenamePlan? = withContext(Dispatchers.IO) {
+        if (!keyStore.hasAnyKey()) return@withContext null
+        if (!settings.aiAutoOrganizeOnDownload) return@withContext null
+        if (settings.aiWifiOnly && !isWifiConnected()) return@withContext null
+
+        val libraryItems = runCatching { LocalLibrary.scanDownloadFolder(context) }.getOrDefault(emptyList())
+        val folderSummary = buildFolderSnapshot(libraryItems)
+        val cleanTitle = SrtProcessor.cleanRawTitle(rawFileName)
+
+        val prompt = """
+أنت منظم ملفات ذكي لتطبيق تحميل فيديو على أندرويد.
+المجلدات الحالية في المكتبة وأمثلة ملفاتها:
+$folderSummary
+
+بيانات الفيديو الجديد:
+- العنوان/اسم الملف: $cleanTitle
+- القناة: ${uploader.ifBlank { "غير معروفة" }}
+- الرابط: $url
+
+المطلوب:
+1. اختر أنسب مجلد: إن طابق أحد المجلدات الحالية استخدم نفس اسمه بالضبط، وإلا اقترح اسماً عربياً/واضحاً قصيراً لمجلد جديد (مثل: أنمي، دونغهوا، برمجة، تعليم، تقنية، طبخ، بودكاست، موسيقى، أخبار، ترفيه، قرآن).
+2. اقترح اسم ملف نظيفاً (بدون امتداد) يتماشى مع أسلوب تسمية ملفات ذلك المجلد، بدون هشتاغات أو "Official Video" أو أرقام مشاهدات.
+أرجع JSON فقط بهذا الشكل:
+{"folder":"اسم_المجلد","filename":"اسم_الملف_النظيف","reason":"سبب مختصر"}
+        """.trim()
+
+        val res = client.complete(
+            prompt = prompt,
+            systemInstruction = "أرجع كائن JSON صالح فقط بدون أي نص أو شرح إضافي.",
+            providerMode = AiProvider.fromId(settings.aiProviderMode),
+            geminiModel = settings.geminiModel,
+            groqModel = settings.groqModel,
+            opencodeBaseUrl = settings.opencodeBaseUrl,
+            opencodeModel = settings.opencodeModel,
+            temperature = 0.2
+        )
+        res.getOrNull()?.let { AiActionParser.parseSmartRenamePlan(it.text, cleanTitle) }
+    }
+
+    /** Proposes smart folder & filename moves for existing library items (previewed before applying). */
+    suspend fun proposeLibraryOrganization(
+        items: List<LocalMediaItem>,
+        settings: AppSettings
+    ): Result<List<LibraryMoveProposal>> = withContext(Dispatchers.IO) {
+        if (!keyStore.hasAnyKey()) {
+            return@withContext Result.failure(
+                IllegalStateException("أضف مفتاح Gemini أو Groq أو OpenCode أولاً من الإعدادات")
+            )
+        }
+        val batch = items.take(25)
+        if (batch.isEmpty()) {
+            return@withContext Result.success(emptyList())
+        }
+        val folderSummary = buildFolderSnapshot(items)
+        val itemLines = batch.mapIndexed { idx, item ->
+            val currentFolder = item.folderLabel.substringAfterLast('/').ifBlank { "VeloDL" }
+            """{"id":$idx,"folder":"$currentFolder","name":"${SrtProcessor.cleanRawTitle(item.name).replace("\"", "'")}"}"""
+        }.joinToString(",\n")
+
+        val prompt = """
+أنت منظم مكتبة فيديو ذكي.
+المجلدات الحالية:
+$folderSummary
+
+قائمة الملفات المطلوب تنظيمها وإعادة تسميتها:
+[$itemLines]
+
+لكل ملف:
+- اختر أنسب مجلد (طابق مجلداً موجوداً إن أمكن، أو أنشئ تصنيفاً واضحاً قصيراً).
+- اقترح اسماً نظيفاً ومختصراً بالعربية أو اللغة الأصلية النظيفة (بدون امتداد وبدون 20K views أو [4K]).
+أرجع مصفوفة JSON فقط:
+[{"id":0,"folder":"التصنيف","name":"الاسم النظيف","reason":"..."}]
+        """.trim()
+
+        val res = client.complete(
+            prompt = prompt,
+            systemInstruction = "أرجع مصفوفة JSON صالحة فقط بدون أي نص أو Markdown.",
+            providerMode = AiProvider.fromId(settings.aiProviderMode),
+            geminiModel = settings.geminiModel,
+            groqModel = settings.groqModel,
+            opencodeBaseUrl = settings.opencodeBaseUrl,
+            opencodeModel = settings.opencodeModel,
+            temperature = 0.2
+        )
+
+        res.map { completion ->
+            val parsed = AiActionParser.parseBatchOrganization(completion.text)
+            batch.mapIndexedNotNull { idx, item ->
+                val plan = parsed[idx] ?: return@mapIndexedNotNull null
+                val ext = item.name.substringAfterLast('.', "")
+                val currentFolder = item.folderLabel.substringAfterLast('/').ifBlank { "VeloDL" }
+                val targetFolder = plan.folderName.ifBlank { currentFolder }
+                val targetBase = plan.baseFileName.ifBlank { item.name.substringBeforeLast('.') }
+                val newFull = if (ext.isNotBlank()) "$targetBase.$ext" else targetBase
+                if (newFull == item.name && targetFolder == currentFolder) return@mapIndexedNotNull null
+                LibraryMoveProposal(
+                    uriString = item.uriString,
+                    currentName = item.name,
+                    currentFolder = currentFolder,
+                    targetFolder = targetFolder,
+                    newBaseName = targetBase,
+                    extension = ext,
+                    mimeType = item.mimeType,
+                    sizeBytes = item.sizeBytes
+                )
+            }
+        }
+    }
+
+    /** Sends one chat turn to AI and parses structured intent (search / download / organize / reply). */
+    suspend fun chatTurn(
+        history: List<AiChatMessage>,
+        userMessage: String,
+        settings: AppSettings
+    ): Result<AiChatIntent> = withContext(Dispatchers.IO) {
+        if (!keyStore.hasAnyKey()) {
+            return@withContext Result.failure(
+                IllegalStateException("أضف مفتاح Gemini أو Groq أو OpenCode أولاً من الإعدادات")
+            )
+        }
+        val recent = history.takeLast(6).joinToString("\n") { msg ->
+            (if (msg.isUser) "المستخدم: " else "المساعد: ") + msg.text.take(240)
+        }
+        val prompt = """
+سياق المحادثة:
+$recent
+المستخدم: $userMessage
+
+أنت مساعد VeloDL الذكي داخل تطبيق تحميل فيديو على أندرويد.
+حلّل طلب المستخدم وأرجع كائن JSON فقط بدون أي شرح خارج JSON:
+- إذا طلب البحث عن فيديو/مقطع/درس/قرآن/أنمي:
+  {"action":"search","query":"عبارة بحث قصيرة واضحة ليوتيوب","audio_only":false,"max_height":720,"subtitles":false,"reply":"رد عربي لطيف قصير"}
+- إذا أعطى رابطاً مباشراً للتحميل:
+  {"action":"download","url":"https://...","audio_only":false,"max_height":720,"subtitles":false,"reply":"رد عربي قصير"}
+- إذا طلب ترتيب/تصنيف/تنظيم المكتبة:
+  {"action":"organize","reply":"رد عربي قصير"}
+- لأي سؤال عادي آخر:
+  {"action":"reply","reply":"إجابة عربية مختصرة ومفيدة"}
+        """.trim()
+
+        val res = client.complete(
+            prompt = prompt,
+            systemInstruction = "أرجع JSON صالح فقط حسب الصيغة المطلوبة.",
+            providerMode = AiProvider.fromId(settings.aiProviderMode),
+            geminiModel = settings.geminiModel,
+            groqModel = settings.groqModel,
+            opencodeBaseUrl = settings.opencodeBaseUrl,
+            opencodeModel = settings.opencodeModel,
+            temperature = 0.25
+        )
+        res.map { AiActionParser.parseChatIntent(it.text, userMessage) }
+    }
+
+    private fun buildFolderSnapshot(items: List<LocalMediaItem>): String {
+        if (items.isEmpty()) return "(المكتبة فارغة حالياً)"
+        return items.groupBy { it.folderLabel.substringAfterLast('/').ifBlank { "VeloDL" } }
+            .entries
+            .take(12)
+            .joinToString("\n") { (folder, files) ->
+                val samples = files.take(3).joinToString(" | ") { SrtProcessor.cleanRawTitle(it.name).take(45) }
+                "- $folder (${files.size} ملف): $samples"
+            }
     }
 
     private fun findSiblingSubtitle(filePath: String?): File? {

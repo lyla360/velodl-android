@@ -80,6 +80,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.velodl.app.data.DownloadStatus
 import com.velodl.app.service.FloatingOverlayService
+import com.velodl.app.ui.components.AiChatSheet
 import com.velodl.app.ui.components.AppIcons
 import com.velodl.app.ui.components.MiniAudioPlayerBar
 import com.velodl.app.ui.components.PlaylistPickerSheet
@@ -280,6 +281,8 @@ private fun VeloDLRootScreen(
     val isUpdatingEngine by viewModel.isUpdatingEngine.collectAsStateWithLifecycle()
     val isConvertingAudio by viewModel.isConvertingAudio.collectAsStateWithLifecycle()
     val appUpdate by viewModel.appUpdate.collectAsStateWithLifecycle()
+    val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val isChatBusy by viewModel.isChatBusy.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
@@ -294,6 +297,7 @@ private fun VeloDLRootScreen(
     var isBottomBarHidden by rememberSaveable { mutableStateOf(false) }
     var showWhatsAppSheet by remember { mutableStateOf(false) }
     var showVaultSheet by remember { mutableStateOf(false) }
+    var showAiChatSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val isBrowsingPwa = selectedTab == 0 && (homeSubTab == 1 || activeStandalonePwa != null)
@@ -563,6 +567,27 @@ private fun VeloDLRootScreen(
                     }
                 }
             }
+            // Floating AI Assistant button (kept outside the clean 3-tab bottom bar)
+            if (selectedTab != 2 && !isBrowsingPwa && settings.onboardingSeen) {
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showAiChatSheet = true
+                    },
+                    shape = CircleShape,
+                    color = VeloGold,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 16.dp, bottom = 18.dp)
+                        .size(50.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text("✨", fontSize = 20.sp)
+                    }
+                }
+            }
+
             // First-run onboarding (3 pages, remembered in settings)
             if (!settings.onboardingSeen) {
                 OnboardingOverlay(onFinish = viewModel::setOnboardingSeen)
@@ -602,6 +627,28 @@ private fun VeloDLRootScreen(
         vaultFiles = vaultFiles,
         viewModel = viewModel,
         onDismiss = { showVaultSheet = false }
+    )
+
+    // AI Assistant Chat Sheet (search YouTube, auto-download, organize library)
+    AiChatSheet(
+        isOpen = showAiChatSheet,
+        messages = chatMessages,
+        isBusy = isChatBusy,
+        autoDownload = settings.aiChatAutoDownload,
+        onToggleAutoDownload = viewModel::updateAiChatAutoDownload,
+        onSendMessage = viewModel::sendAiChatMessage,
+        onDownloadResult = { res ->
+            viewModel.downloadSearchResult(res)
+            showAiChatSheet = false
+            selectedTab = 1
+        },
+        onTriggerOrganize = {
+            showAiChatSheet = false
+            selectedTab = 1
+            viewModel.requestLibraryOrganizationPreview()
+        },
+        onClearChat = viewModel::clearAiChat,
+        onDismiss = { showAiChatSheet = false }
     )
 
     // App update available (checked silently on launch / manually from Settings)

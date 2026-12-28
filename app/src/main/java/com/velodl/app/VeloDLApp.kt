@@ -96,6 +96,12 @@ class VeloDLApp : Application() {
                 aiMediaService.onDownloadCompleted(mediaKey, title, uri, filePath, fresh)
             }
         }
+        downloadManager.smartOrganizer = { rawFileName, url, uploader ->
+            val fresh = runCatching { settingsRepository.settingsFlow.first() }.getOrNull()
+            if (fresh != null) {
+                aiMediaService.suggestFolderAndFileName(rawFileName, url, uploader, fresh)
+            } else null
+        }
 
         appScope.launch {
             ytDlpEngine.init()

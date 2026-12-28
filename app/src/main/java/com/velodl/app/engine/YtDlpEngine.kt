@@ -3,6 +3,8 @@ package com.velodl.app.engine
 import android.content.Context
 import android.os.Environment
 import android.util.Log
+import com.velodl.app.ai.AiSearchResult
+import com.velodl.app.ai.SmartRenamePlan
 import com.velodl.app.data.DownloadConfig
 import com.velodl.app.data.ExtractedFormat
 import com.velodl.app.data.MediaPreview
@@ -248,11 +250,74 @@ class YtDlpEngine(private val context: Context) {
         }
     }
 
+    suspend fun searchYouTube(
+        query: String,
+        limit: Int = 5,
+        youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO,
+        cookiesContent: String = "",
+        autoSyncBrowserCookies: Boolean = true
+    ): Result<List<AiSearchResult>> = withContext(Dispatchers.IO) {
+        val safeQuery = query.trim()
+        if (safeQuery.isBlank()) return@withContext Result.success(emptyList())
+        var tempCookiesFile: File? = null
+        try {
+            ensureInitialized()
+            val target = "ytsearch${limit.coerceIn(1, 10)}:$safeQuery"
+            val mergedCookies = BrowserCookieBridge.buildMergedCookies(
+                "https://www.youtube.com",
+                cookiesContent,
+                autoSyncBrowserCookies
+            )
+            val request = YoutubeDLRequest(target).apply {
+                addOption("--flat-playlist")
+                addOption("--dump-single-json")
+                addOption("--no-warnings")
+                addOption("--no-check-certificates")
+                addOption("--socket-timeout", "15")
+                applyYouTubeClient(this, youtubeClient)
+                tempCookiesFile = applyCookies(this, mergedCookies, context.cacheDir, "cookies_search_${UUID.randomUUID()}.txt")
+            }
+            val response = YoutubeDL.getInstance().execute(request)
+            val jsonLine = response.out.lineSequence()
+                .map { it.trim() }
+                .lastOrNull { it.startsWith("{") && it.endsWith("}") }
+                ?: response.out.trim()
+            val root = JSONObject(jsonLine)
+            val arr = root.optJSONArray("entries") ?: return@withContext Result.success(emptyList())
+            val results = buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    val title = obj.optString("title", "").trim()
+                    if (title.isBlank() || title.equals("[Deleted video]", true)) continue
+                    val rawUrl = obj.optString("url", "")
+                    val url = when {
+                        rawUrl.startsWith("http", true) -> rawUrl
+                        id.isNotBlank() -> "https://www.youtube.com/watch?v=$id"
+                        else -> continue
+                    }
+                    val channel = obj.optString("channel", obj.optString("uploader", "")).trim()
+                    val dur = obj.optDouble("duration", 0.0).toLong().coerceAtLeast(0L)
+                    val thumb = obj.optString("thumbnail", "").ifBlank {
+                        if (id.isNotBlank()) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else ""
+                    }.ifBlank { null }
+                    add(AiSearchResult(title, url, channel, dur, thumb))
+                }
+            }
+            Result.success(results)
+        } catch (e: Throwable) {
+            Result.failure(e)
+        } finally {
+            runCatching { tempCookiesFile?.delete() }
+        }
+    }
+
     suspend fun executeDownload(
         processId: String,
         config: DownloadConfig,
         cookiesContent: String,
         autoSyncBrowserCookies: Boolean = true,
+        smartOrganizer: (suspend (rawFileName: String, url: String) -> SmartRenamePlan?)? = null,
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Result<ExportedMedia> = withContext(Dispatchers.IO) {
         val stagingDir = MediaExporter.createStagingDir(context, processId)
@@ -282,8 +347,26 @@ class YtDlpEngine(private val context: Context) {
                     ?.let { reportedPath = it.removePrefix(PATH_MARKER).trim() }
             }
 
+            val rawExportCandidateName = reportedPath?.let { File(it).name }
+                ?: stagingDir.walkTopDown()
+                    .filter { it.isFile && it.length() > 0L }
+                    .maxByOrNull { it.length() }
+                    ?.name
+                ?: ""
+            var aiPlan: SmartRenamePlan? = null
+            if (smartOrganizer != null && rawExportCandidateName.isNotBlank() && !isArchiveSkipOutput(response.out)) {
+                onProgress(99f, 0L, "✨ جاري اختيار المجلد وتسمية الملف بالذكاء الاصطناعي...")
+                aiPlan = runCatching { smartOrganizer(rawExportCandidateName, config.url) }.getOrNull()
+            }
+
             onProgress(100f, 0L, "جاري حفظ الملف في Downloads/VeloDL...")
-            val exported = MediaExporter.exportFromStaging(context, stagingDir, reportedPath)
+            val exported = MediaExporter.exportFromStaging(
+                context = context,
+                stagingDir = stagingDir,
+                reportedPath = reportedPath,
+                preferredSubFolder = aiPlan?.folderName?.takeIf { it.isNotBlank() },
+                preferredBaseName = aiPlan?.baseFileName?.takeIf { it.isNotBlank() }
+            )
                 ?: throw (if (isArchiveSkipOutput(response.out)) {
                     AlreadyDownloadedException("تم تحميل هذا الفيديو من قبل وهو موجود في Downloads/VeloDL")
                 } else {
@@ -378,8 +461,26 @@ class YtDlpEngine(private val context: Context) {
                     .lastOrNull { it.startsWith(PATH_MARKER) }
                     ?.let { reportedPath = it.removePrefix(PATH_MARKER).trim() }
             }
+            val rawExportCandidateName = reportedPath?.let { File(it).name }
+                ?: stagingDir.walkTopDown()
+                    .filter { it.isFile && it.length() > 0L }
+                    .maxByOrNull { it.length() }
+                    ?.name
+                ?: ""
+            var aiPlan: SmartRenamePlan? = null
+            if (smartOrganizer != null && rawExportCandidateName.isNotBlank() && !isArchiveSkipOutput(response.out)) {
+                onProgress(99f, 0L, "✨ جاري اختيار المجلد وتسمية الملف بالذكاء الاصطناعي...")
+                aiPlan = runCatching { smartOrganizer(rawExportCandidateName, config.url) }.getOrNull()
+            }
+
             onProgress(100f, 0L, "جاري حفظ الملف في Downloads/VeloDL...")
-            val exported = MediaExporter.exportFromStaging(context, stagingDir, reportedPath)
+            val exported = MediaExporter.exportFromStaging(
+                context = context,
+                stagingDir = stagingDir,
+                reportedPath = reportedPath,
+                preferredSubFolder = aiPlan?.folderName?.takeIf { it.isNotBlank() },
+                preferredBaseName = aiPlan?.baseFileName?.takeIf { it.isNotBlank() }
+            )
                 ?: throw (if (isArchiveSkipOutput(response.out)) {
                     AlreadyDownloadedException("تم تحميل هذا الفيديو من قبل وهو موجود في Downloads/VeloDL")
                 } else {

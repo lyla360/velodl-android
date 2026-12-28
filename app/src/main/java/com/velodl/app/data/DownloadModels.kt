@@ -242,11 +242,15 @@ data class AppSettings(
     val autoAdvanceSeconds: Int = 5,
     val seekStepSeconds: Int = 10,
     val rememberPlaybackSpeed: Boolean = false,
-    // AI (Gemini & Groq) preferences — API keys are stored encrypted separately in AiKeyStore
+    // AI (Gemini, Groq & OpenCode/Custom) preferences — API keys are stored encrypted separately in AiKeyStore
     val aiProviderMode: String = "AUTO",
     val geminiModel: String = "gemini-flash-latest",
     val groqModel: String = "openai/gpt-oss-120b",
+    val opencodeBaseUrl: String = "https://opencode.ai/zen/v1",
+    val opencodeModel: String = "big-pickle",
     val aiAutoTranslateTitles: Boolean = false,
     val aiAutoTranslateSrt: Boolean = false,
+    val aiAutoOrganizeOnDownload: Boolean = true,
+    val aiChatAutoDownload: Boolean = false,
     val aiWifiOnly: Boolean = true
 )

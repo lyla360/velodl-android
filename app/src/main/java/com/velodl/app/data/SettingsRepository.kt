@@ -56,8 +56,12 @@ class SettingsRepository(private val context: Context) {
         val AI_PROVIDER_MODE = stringPreferencesKey("ai_provider_mode")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
         val GROQ_MODEL = stringPreferencesKey("groq_model")
+        val OPENCODE_BASE_URL = stringPreferencesKey("opencode_base_url")
+        val OPENCODE_MODEL = stringPreferencesKey("opencode_model")
         val AI_AUTO_TRANSLATE_TITLES = booleanPreferencesKey("ai_auto_translate_titles")
         val AI_AUTO_TRANSLATE_SRT = booleanPreferencesKey("ai_auto_translate_srt")
+        val AI_AUTO_ORGANIZE_ON_DOWNLOAD = booleanPreferencesKey("ai_auto_organize_on_download")
+        val AI_CHAT_AUTO_DOWNLOAD = booleanPreferencesKey("ai_chat_auto_download")
         val AI_WIFI_ONLY = booleanPreferencesKey("ai_wifi_only")
     }
 
@@ -118,8 +122,16 @@ class SettingsRepository(private val context: Context) {
             groqModel = prefs[Keys.GROQ_MODEL]
                 ?.takeIf { it.isNotBlank() && it !in com.velodl.app.ai.AiClient.RETIRED_GROQ_MODELS }
                 ?: com.velodl.app.ai.AiClient.DEFAULT_GROQ_MODEL,
+            opencodeBaseUrl = prefs[Keys.OPENCODE_BASE_URL]
+                ?.takeIf { it.isNotBlank() }
+                ?: com.velodl.app.ai.AiClient.DEFAULT_OPENCODE_BASE_URL,
+            opencodeModel = prefs[Keys.OPENCODE_MODEL]
+                ?.takeIf { it.isNotBlank() }
+                ?: com.velodl.app.ai.AiClient.DEFAULT_OPENCODE_MODEL,
             aiAutoTranslateTitles = prefs[Keys.AI_AUTO_TRANSLATE_TITLES] ?: false,
             aiAutoTranslateSrt = prefs[Keys.AI_AUTO_TRANSLATE_SRT] ?: false,
+            aiAutoOrganizeOnDownload = prefs[Keys.AI_AUTO_ORGANIZE_ON_DOWNLOAD] ?: true,
+            aiChatAutoDownload = prefs[Keys.AI_CHAT_AUTO_DOWNLOAD] ?: false,
             aiWifiOnly = prefs[Keys.AI_WIFI_ONLY] ?: true
         )
     }
@@ -263,6 +275,22 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateGroqModel(model: String) {
         context.dataStore.edit { it[Keys.GROQ_MODEL] = model.trim().ifBlank { com.velodl.app.ai.AiClient.DEFAULT_GROQ_MODEL } }
+    }
+
+    suspend fun updateOpenCodeBaseUrl(url: String) {
+        context.dataStore.edit { it[Keys.OPENCODE_BASE_URL] = url.trim().ifBlank { com.velodl.app.ai.AiClient.DEFAULT_OPENCODE_BASE_URL } }
+    }
+
+    suspend fun updateOpenCodeModel(model: String) {
+        context.dataStore.edit { it[Keys.OPENCODE_MODEL] = model.trim().ifBlank { com.velodl.app.ai.AiClient.DEFAULT_OPENCODE_MODEL } }
+    }
+
+    suspend fun updateAiAutoOrganizeOnDownload(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AI_AUTO_ORGANIZE_ON_DOWNLOAD] = enabled }
+    }
+
+    suspend fun updateAiChatAutoDownload(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AI_CHAT_AUTO_DOWNLOAD] = enabled }
     }
 
     suspend fun updateAiAutoTranslateTitles(enabled: Boolean) {

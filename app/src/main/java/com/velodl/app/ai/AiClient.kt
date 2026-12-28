@@ -7,9 +7,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 enum class AiProvider(val id: String, val label: String) {
-    AUTO("AUTO", "تلقائي (Gemini ثم Groq)"),
+    AUTO("AUTO", "تلقائي (Gemini ← Groq ← OpenCode)"),
     GEMINI("GEMINI", "Gemini"),
-    GROQ("GROQ", "Groq");
+    GROQ("GROQ", "Groq"),
+    OPENCODE("OPENCODE", "OpenCode / Custom");
 
     companion object {
         fun fromId(raw: String): AiProvider =
@@ -38,23 +39,29 @@ class AiClient(
         providerMode: AiProvider = AiProvider.AUTO,
         geminiModel: String = DEFAULT_GEMINI_MODEL,
         groqModel: String = DEFAULT_GROQ_MODEL,
+        opencodeBaseUrl: String = DEFAULT_OPENCODE_BASE_URL,
+        opencodeModel: String = DEFAULT_OPENCODE_MODEL,
         temperature: Double = 0.2
     ): Result<AiCompletionResult> {
         val geminiKey = keyStore.getGeminiKey()
         val groqKey = keyStore.getGroqKey()
+        val opencodeKey = keyStore.getOpenCodeKey()
+        val normalizedOpenCodeUrl = opencodeBaseUrl.trim().trimEnd('/').ifBlank { DEFAULT_OPENCODE_BASE_URL }
 
         val chain = when (providerMode) {
             AiProvider.GEMINI -> listOf(AiProvider.GEMINI to geminiKey)
             AiProvider.GROQ -> listOf(AiProvider.GROQ to groqKey)
+            AiProvider.OPENCODE -> listOf(AiProvider.OPENCODE to opencodeKey)
             AiProvider.AUTO -> buildList {
                 if (geminiKey.isNotBlank()) add(AiProvider.GEMINI to geminiKey)
                 if (groqKey.isNotBlank()) add(AiProvider.GROQ to groqKey)
+                if (opencodeKey.isNotBlank()) add(AiProvider.OPENCODE to opencodeKey)
             }
         }.filter { it.second.isNotBlank() }
 
         if (chain.isEmpty()) {
             return Result.failure(
-                IllegalStateException("أضف مفتاح Gemini أو Groq أولاً من الإعدادات → الذكاء الاصطناعي")
+                IllegalStateException("أضف مفتاح Gemini أو Groq أو OpenCode أولاً من الإعدادات → الذكاء الاصطناعي")
             )
         }
 
@@ -68,9 +75,20 @@ class AiClient(
                     systemInstruction = systemInstruction,
                     temperature = temperature
                 )
-                AiProvider.GROQ -> callGroq(
+                AiProvider.GROQ -> callOpenAiCompatible(
+                    provider = AiProvider.GROQ,
+                    endpoint = "https://api.groq.com/openai/v1/chat/completions",
                     apiKey = key,
                     model = groqModel.ifBlank { DEFAULT_GROQ_MODEL },
+                    prompt = prompt,
+                    systemInstruction = systemInstruction,
+                    temperature = temperature
+                )
+                AiProvider.OPENCODE -> callOpenAiCompatible(
+                    provider = AiProvider.OPENCODE,
+                    endpoint = "$normalizedOpenCodeUrl/chat/completions",
+                    apiKey = key,
+                    model = opencodeModel.ifBlank { DEFAULT_OPENCODE_MODEL },
                     prompt = prompt,
                     systemInstruction = systemInstruction,
                     temperature = temperature
@@ -93,12 +111,14 @@ class AiClient(
     fun testConnection(
         provider: AiProvider,
         apiKeyOverride: String,
-        model: String
+        model: String,
+        baseUrlOverride: String = DEFAULT_OPENCODE_BASE_URL
     ): Result<String> {
         val key = apiKeyOverride.trim().ifBlank {
             when (provider) {
                 AiProvider.GEMINI -> keyStore.getGeminiKey()
                 AiProvider.GROQ -> keyStore.getGroqKey()
+                AiProvider.OPENCODE -> keyStore.getOpenCodeKey()
                 AiProvider.AUTO -> return Result.failure(IllegalArgumentException("اختر مزوداً محدداً للاختبار"))
             }
         }
@@ -106,27 +126,47 @@ class AiClient(
             return Result.failure(IllegalStateException("أدخل المفتاح أولاً قبل الاختبار"))
         }
         val ping = "Reply with only the single word: OK"
+        val cleanBase = baseUrlOverride.trim().trimEnd('/').ifBlank { DEFAULT_OPENCODE_BASE_URL }
+        val resolvedModel = model.ifBlank {
+            when (provider) {
+                AiProvider.GEMINI -> DEFAULT_GEMINI_MODEL
+                AiProvider.GROQ -> DEFAULT_GROQ_MODEL
+                AiProvider.OPENCODE -> DEFAULT_OPENCODE_MODEL
+                AiProvider.AUTO -> ""
+            }
+        }
         val res = when (provider) {
-            AiProvider.GEMINI -> callGemini(key, model.ifBlank { DEFAULT_GEMINI_MODEL }, ping, "", null)
-            AiProvider.GROQ -> callGroq(key, model.ifBlank { DEFAULT_GROQ_MODEL }, ping, "", 0.0)
+            AiProvider.GEMINI -> callGemini(key, resolvedModel, ping, "", null)
+            AiProvider.GROQ -> callOpenAiCompatible(
+                AiProvider.GROQ, "https://api.groq.com/openai/v1/chat/completions", key, resolvedModel, ping, "", 0.0
+            )
+            AiProvider.OPENCODE -> callOpenAiCompatible(
+                AiProvider.OPENCODE, "$cleanBase/chat/completions", key, resolvedModel, ping, "", 0.0
+            )
             AiProvider.AUTO -> return Result.failure(IllegalArgumentException("اختر مزوداً محدداً"))
         }
-        return res.map { "متصل بنجاح (${provider.label} • ${model.ifBlank { if (provider == AiProvider.GEMINI) DEFAULT_GEMINI_MODEL else DEFAULT_GROQ_MODEL }})" }
+        return res.map { "متصل بنجاح (${provider.label} • $resolvedModel)" }
     }
 
     /**
-     * Fetches the live list of active models directly from the user's Gemini or Groq account,
-     * so newly released models (e.g. Gemini 4/5 or newer Groq models) appear immediately without app updates.
+     * Fetches the live list of active models directly from the user's Gemini, Groq, or OpenCode/Custom account.
      */
-    fun listAvailableModels(provider: AiProvider, apiKeyOverride: String): Result<List<String>> = runCatching {
+    fun listAvailableModels(
+        provider: AiProvider,
+        apiKeyOverride: String,
+        baseUrlOverride: String = DEFAULT_OPENCODE_BASE_URL
+    ): Result<List<String>> = runCatching {
         val key = apiKeyOverride.trim().ifBlank {
             when (provider) {
                 AiProvider.GEMINI -> keyStore.getGeminiKey()
                 AiProvider.GROQ -> keyStore.getGroqKey()
+                AiProvider.OPENCODE -> keyStore.getOpenCodeKey()
                 AiProvider.AUTO -> throw IllegalArgumentException("اختر مزوداً محدداً")
             }
         }
-        if (key.isBlank()) throw IllegalStateException("أدخل المفتاح أولاً قبل جلب النماذج")
+        if (provider != AiProvider.OPENCODE && key.isBlank()) {
+            throw IllegalStateException("أدخل المفتاح أولاً قبل جلب النماذج")
+        }
 
         when (provider) {
             AiProvider.GEMINI -> {
@@ -172,6 +212,22 @@ class AiClient(
                     }
                 }.distinct().sortedWith(
                     compareByDescending<String> { it.contains("gpt-oss") || it.contains("qwen") }
+                        .thenBy { it }
+                )
+            }
+            AiProvider.OPENCODE -> {
+                val cleanBase = baseUrlOverride.trim().trimEnd('/').ifBlank { DEFAULT_OPENCODE_BASE_URL }
+                val headers = if (key.isNotBlank()) mapOf("Authorization" to "Bearer $key") else emptyMap()
+                val raw = getJson("$cleanBase/models", headers)
+                val arr = JSONObject(raw).optJSONArray("data") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").trim()
+                        if (id.isNotBlank()) add(id)
+                    }
+                }.distinct().sortedWith(
+                    compareByDescending<String> { it.contains("free", true) || it.contains("flash", true) }
                         .thenBy { it }
                 )
             }
@@ -234,14 +290,15 @@ class AiClient(
         AiCompletionResult(text = text, providerUsed = AiProvider.GEMINI, estimatedTokens = estimated)
     }
 
-    private fun callGroq(
+    private fun callOpenAiCompatible(
+        provider: AiProvider,
+        endpoint: String,
         apiKey: String,
         model: String,
         prompt: String,
         systemInstruction: String,
         temperature: Double
     ): Result<AiCompletionResult> = runCatching {
-        val endpoint = "https://api.groq.com/openai/v1/chat/completions"
         val messages = JSONArray().apply {
             if (systemInstruction.isNotBlank()) {
                 put(JSONObject().put("role", "system").put("content", systemInstruction))
@@ -253,10 +310,15 @@ class AiClient(
             put("messages", messages)
             put("temperature", temperature)
         }
+        val headers = if (apiKey.isNotBlank()) {
+            mapOf("Authorization" to "Bearer ${apiKey.trim()}")
+        } else {
+            emptyMap()
+        }
         val responseBody = postJson(
             urlStr = endpoint,
             body = payload.toString(),
-            headers = mapOf("Authorization" to "Bearer ${apiKey.trim()}")
+            headers = headers
         )
         val json = JSONObject(responseBody)
         val text = json.optJSONArray("choices")
@@ -266,11 +328,11 @@ class AiClient(
             ?.trim()
             .orEmpty()
         if (text.isBlank()) {
-            throw IOException("رد فارغ من Groq")
+            throw IOException("رد فارغ من ${provider.label}")
         }
         val usage = json.optJSONObject("usage")?.optInt("total_tokens", 0) ?: 0
         val estimated = if (usage > 0) usage else ((prompt.length + text.length) / 4).coerceAtLeast(1)
-        AiCompletionResult(text = text, providerUsed = AiProvider.GROQ, estimatedTokens = estimated)
+        AiCompletionResult(text = text, providerUsed = provider, estimatedTokens = estimated)
     }
 
     private fun getJson(urlStr: String, headers: Map<String, String>): String {
@@ -331,6 +393,8 @@ class AiClient(
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
         const val DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+        const val DEFAULT_OPENCODE_BASE_URL = "https://opencode.ai/zen/v1"
+        const val DEFAULT_OPENCODE_MODEL = "big-pickle"
 
         val GEMINI_MODELS = listOf(
             "gemini-flash-latest",
@@ -342,6 +406,11 @@ class AiClient(
             "openai/gpt-oss-120b",
             "openai/gpt-oss-20b",
             "qwen/qwen3.8-27b"
+        )
+        val OPENCODE_MODELS = listOf(
+            "big-pickle",
+            "deepseek-r1-free",
+            "mimo-v2-flash-free"
         )
 
         val RETIRED_GROQ_MODELS = setOf(

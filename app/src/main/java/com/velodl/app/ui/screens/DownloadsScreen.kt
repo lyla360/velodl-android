@@ -165,6 +165,8 @@ fun DownloadsScreen(
     val isScanningLibrary by viewModel.isScanningLibrary.collectAsState()
     val aiMetadata by viewModel.aiMetadata.collectAsState()
     val isAiBusy by viewModel.isAiBusy.collectAsState()
+    val organizeProposals by viewModel.organizeProposals.collectAsState()
+    val isOrganizing by viewModel.isOrganizingLibrary.collectAsState()
     val playerPrefs = remember { context.getSharedPreferences("velodl_player_prefs", Context.MODE_PRIVATE) }
 
     val activeDownloadCount = remember(tasks) {
@@ -528,6 +530,11 @@ fun DownloadsScreen(
                     label = { Text(if (groupByFolder) "مجمّع ✓" else "مجلدات", style = MaterialTheme.typography.labelMedium) }
                 )
                 AssistChip(
+                    onClick = { viewModel.requestLibraryOrganizationPreview() },
+                    enabled = !isOrganizing && visibleLibrary.isNotEmpty(),
+                    label = { Text(if (isOrganizing) "يرتّب…" else "✨ ترتيب", style = MaterialTheme.typography.labelMedium, color = VeloGold) }
+                )
+                AssistChip(
                     onClick = {
                         viewModel.translateBatchTitlesWithAi(
                             visibleLibrary.map { it.uriString to it.name }
@@ -827,6 +834,61 @@ fun DownloadsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    if (organizeProposals.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissOrganizeProposals() },
+            title = { Text("معاينة ترتيب المكتبة (${organizeProposals.size} ملف)") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    organizeProposals.forEach { p ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "📁 ${p.currentFolder}  ←  ${p.targetFolder}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VeloGold,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = p.newFileName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "كان: ${p.currentName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.applyOrganizeProposals() }) {
+                    Text("تطبيق الترتيب (${organizeProposals.size})")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissOrganizeProposals() }) { Text("إلغاء") }
             }
         )
     }

@@ -36,26 +36,58 @@ object MediaExporter {
     fun exportFromStaging(
         context: Context,
         stagingDir: File,
-        reportedPath: String?
+        reportedPath: String?,
+        preferredSubFolder: String? = null,
+        preferredBaseName: String? = null
     ): ExportedMedia? {
         val candidates = collectOutputFiles(stagingDir, reportedPath)
         if (candidates.isEmpty()) return null
 
+        val primarySource = candidates.maxByOrNull { it.length() }
+        val originalPrimaryBase = primarySource?.nameWithoutExtension.orEmpty()
+        val safePreferredFolder = preferredSubFolder
+            ?.split('/')
+            ?.map { sanitizeFileName(it) }
+            ?.filter { it.isNotBlank() && it != "." && it != ".." }
+            ?.joinToString("/")
+        val safePreferredBase = preferredBaseName
+            ?.let { sanitizeFileName(it) }
+            ?.replace(Regex("""(?i)\.(mp4|mkv|webm|mp3|m4a|opus|flac|mov)$"""), "")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
         var primaryExport: ExportedMedia? = null
         var primarySize = -1L
         for (file in candidates) {
-            val exported = exportSingleFile(context, file, relativeSubFolder(stagingDir, file))
+            val targetFolder = safePreferredFolder ?: relativeSubFolder(stagingDir, file)
+            val overrideName = if (safePreferredBase != null && file.absolutePath == primarySource?.absolutePath) {
+                "$safePreferredBase.${file.extension}"
+            } else {
+                null
+            }
+            val exported = exportSingleFile(context, file, targetFolder, overrideName)
             if (primaryExport == null || file.length() > primarySize) {
                 primaryExport = exported
                 primarySize = file.length()
             }
         }
-        // Also export any leftover sidecar subtitle files (.srt/.vtt/.ass) if embedding was skipped
+        // Also export any leftover sidecar subtitle files (.srt/.vtt/.ass) keeping name aligned!
         if (stagingDir.exists()) {
             stagingDir.walkTopDown()
                 .filter { it.isFile && it.length() > 0L && it.extension.lowercase() in SUBTITLE_EXTENSIONS }
                 .forEach { subFile ->
-                    runCatching { exportSingleFile(context, subFile, relativeSubFolder(stagingDir, subFile)) }
+                    val targetFolder = safePreferredFolder ?: relativeSubFolder(stagingDir, subFile)
+                    val overrideSubName = if (
+                        safePreferredBase != null &&
+                        originalPrimaryBase.isNotBlank() &&
+                        subFile.nameWithoutExtension.startsWith(originalPrimaryBase, ignoreCase = true)
+                    ) {
+                        val suffix = subFile.nameWithoutExtension.removePrefix(originalPrimaryBase)
+                        "$safePreferredBase$suffix.${subFile.extension}"
+                    } else {
+                        null
+                    }
+                    runCatching { exportSingleFile(context, subFile, targetFolder, overrideSubName) }
                 }
         }
         return primaryExport
@@ -96,9 +128,14 @@ object MediaExporter {
         return list
     }
 
-    private fun exportSingleFile(context: Context, source: File, subFolder: String = ""): ExportedMedia {
+    private fun exportSingleFile(
+        context: Context,
+        source: File,
+        subFolder: String = "",
+        overrideFileName: String? = null
+    ): ExportedMedia {
         val relativeSuffix = if (subFolder.isBlank()) "" else "/$subFolder"
-        val safeName = sanitizeFileName(source.name)
+        val safeName = sanitizeFileName(overrideFileName?.takeIf { it.isNotBlank() } ?: source.name)
         val ext = source.extension.lowercase()
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
             "mp4" -> "video/mp4"

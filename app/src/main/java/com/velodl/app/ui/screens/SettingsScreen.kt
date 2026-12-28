@@ -207,7 +207,9 @@ fun SettingsScreen(
 
                 // Clean Hub menu: 6 crisp rows instead of a giant 4-screen wall!
                 val aiConfigured = remember(currentPage) {
-                    viewModel.getSavedGeminiKey().isNotBlank() || viewModel.getSavedGroqKey().isNotBlank()
+                    viewModel.getSavedGeminiKey().isNotBlank() ||
+                        viewModel.getSavedGroqKey().isNotBlank() ||
+                        viewModel.getSavedOpenCodeKey().isNotBlank()
                 }
                 SettingsCard {
                     SettingsNavRow(
@@ -733,22 +735,30 @@ private fun AiSettingsSection(
 ) {
     var geminiDraft by remember { mutableStateOf(viewModel.getSavedGeminiKey()) }
     var groqDraft by remember { mutableStateOf(viewModel.getSavedGroqKey()) }
+    var openCodeDraft by remember { mutableStateOf(viewModel.getSavedOpenCodeKey()) }
     var geminiModelDraft by remember(settings.geminiModel) { mutableStateOf(settings.geminiModel) }
     var groqModelDraft by remember(settings.groqModel) { mutableStateOf(settings.groqModel) }
+    var openCodeUrlDraft by remember(settings.opencodeBaseUrl) { mutableStateOf(settings.opencodeBaseUrl) }
+    var openCodeModelDraft by remember(settings.opencodeModel) { mutableStateOf(settings.opencodeModel) }
     var showGeminiKey by remember { mutableStateOf(false) }
     var showGroqKey by remember { mutableStateOf(false) }
+    var showOpenCodeKey by remember { mutableStateOf(false) }
 
     val isAiBusy by viewModel.isAiBusy.collectAsState()
     val testStatus by viewModel.aiTestStatus.collectAsState()
     val usage by viewModel.aiUsage.collectAsState()
     val fetchedGemini by viewModel.fetchedGeminiModels.collectAsState()
     val fetchedGroq by viewModel.fetchedGroqModels.collectAsState()
+    val fetchedOpenCode by viewModel.fetchedOpenCodeModels.collectAsState()
 
     val geminiModelOptions = remember(fetchedGemini) {
         if (fetchedGemini.isNotEmpty()) fetchedGemini.take(12) else AiClient.GEMINI_MODELS
     }
     val groqModelOptions = remember(fetchedGroq) {
         if (fetchedGroq.isNotEmpty()) fetchedGroq.take(12) else AiClient.GROQ_MODELS
+    }
+    val openCodeModelOptions = remember(fetchedOpenCode) {
+        if (fetchedOpenCode.isNotEmpty()) fetchedOpenCode.take(12) else AiClient.OPENCODE_MODELS
     }
 
     SettingsGroupSection(title = "المزوّد المفضّل") {
@@ -894,7 +904,95 @@ private fun AiSettingsSection(
         }
     }
 
+    SettingsGroupSection(title = "OpenCode / OpenAI-Compatible") {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "يعمل مع OpenCode Free/Zen أو أي خادم متوافق مع OpenAI (مثل OmniRoute)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = openCodeUrlDraft,
+                onValueChange = { openCodeUrlDraft = it },
+                label = { Text("Base URL") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+            OutlinedTextField(
+                value = openCodeDraft,
+                onValueChange = { openCodeDraft = it },
+                label = { Text("مفتاح API (اختياري لبعض النماذج)") },
+                singleLine = true,
+                visualTransformation = if (showOpenCodeKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = { TextButton(onClick = { showOpenCodeKey = !showOpenCodeKey }) { Text(if (showOpenCodeKey) "إخفاء" else "إظهار") } },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+            OutlinedTextField(
+                value = openCodeModelDraft,
+                onValueChange = { openCodeModelDraft = it },
+                label = { Text("اسم النموذج") },
+                singleLine = true,
+                trailingIcon = {
+                    TextButton(onClick = { viewModel.updateOpenCodeModel(openCodeModelDraft) }) { Text("اعتماد") }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        viewModel.saveOpenCodeKey(openCodeDraft)
+                        viewModel.updateOpenCodeBaseUrl(openCodeUrlDraft)
+                        viewModel.updateOpenCodeModel(openCodeModelDraft)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = VeloGold, contentColor = VeloGoldOn),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("حفظ", fontWeight = FontWeight.Bold) }
+                OutlinedButton(
+                    enabled = !isAiBusy,
+                    onClick = { viewModel.fetchAvailableModels(AiProvider.OPENCODE, openCodeDraft, openCodeUrlDraft) },
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("🔄 جلب النماذج") }
+                OutlinedButton(
+                    enabled = !isAiBusy,
+                    onClick = { viewModel.testAiConnection(AiProvider.OPENCODE, openCodeDraft, openCodeModelDraft, openCodeUrlDraft) },
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("اختبار") }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                openCodeModelOptions.forEach { model ->
+                    FilterChip(
+                        selected = settings.opencodeModel == model,
+                        onClick = {
+                            openCodeModelDraft = model
+                            viewModel.updateOpenCodeModel(model)
+                        },
+                        label = { Text(model, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+        }
+    }
+
     SettingsGroupSection(title = "التلقائية والاستخدام") {
+        SettingsToggleRow(
+            icon = AppIcons.Folder,
+            title = "اختيار المجلد وإعادة التسمية عند التحميل",
+            subtitle = "يكتشف الذكاء نوع المقطع ويضعه في المجلد المطابق باسم نظيف (مع نقل SRT)",
+            checked = settings.aiAutoOrganizeOnDownload,
+            onCheckedChange = viewModel::updateAiAutoOrganizeOnDownload
+        )
+        SettingsDivider()
+        SettingsToggleRow(
+            icon = AppIcons.Download,
+            title = "تحميل تلقائي من دردشة المساعد",
+            subtitle = "بدء تحميل أول نتيجة بحث فوراً دون انتظار التأكيد",
+            checked = settings.aiChatAutoDownload,
+            onCheckedChange = viewModel::updateAiChatAutoDownload
+        )
+        SettingsDivider()
         SettingsToggleRow(
             icon = AppIcons.Tune,
             title = "ترجمة العناوين للعربية تلقائياً",

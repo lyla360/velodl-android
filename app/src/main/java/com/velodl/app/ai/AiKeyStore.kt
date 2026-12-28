@@ -24,9 +24,13 @@ class AiKeyStore(context: Context) {
     fun setGroqKey(rawKey: String) = saveEncrypted(KEY_GROQ, rawKey.trim())
     fun getGroqKey(): String = readDecrypted(KEY_GROQ)
 
+    fun setOpenCodeKey(rawKey: String) = saveEncrypted(KEY_OPENCODE, rawKey.trim())
+    fun getOpenCodeKey(): String = readDecrypted(KEY_OPENCODE)
+
     fun hasGeminiKey(): Boolean = getGeminiKey().isNotBlank()
     fun hasGroqKey(): Boolean = getGroqKey().isNotBlank()
-    fun hasAnyKey(): Boolean = hasGeminiKey() || hasGroqKey()
+    fun hasOpenCodeKey(): Boolean = getOpenCodeKey().isNotBlank()
+    fun hasAnyKey(): Boolean = hasGeminiKey() || hasGroqKey() || hasOpenCodeKey()
 
     private fun saveEncrypted(slot: String, plaintext: String) {
         if (plaintext.isBlank()) {
@@ -87,5 +91,6 @@ class AiKeyStore(context: Context) {
         private const val PREFS_NAME = "velodl_ai_secrets"
         private const val KEY_GEMINI = "gemini_enc"
         private const val KEY_GROQ = "groq_enc"
+        private const val KEY_OPENCODE = "opencode_enc"
     }
 }

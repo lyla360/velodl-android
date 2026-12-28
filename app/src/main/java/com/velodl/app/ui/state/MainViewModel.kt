@@ -9,9 +9,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.velodl.app.BuildConfig
 import com.velodl.app.VeloDLApp
+import com.velodl.app.ai.AiChatIntent
+import com.velodl.app.ai.AiChatMessage
 import com.velodl.app.ai.AiMediaMeta
 import com.velodl.app.ai.AiProvider
+import com.velodl.app.ai.AiSearchResult
 import com.velodl.app.ai.AiUsageStats
+import com.velodl.app.ai.LibraryMoveProposal
 import com.velodl.app.data.AppSettings
 import com.velodl.app.data.AudioContainer
 import com.velodl.app.data.DownloadConfig
@@ -931,12 +935,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _fetchedGroqModels = MutableStateFlow<List<String>>(emptyList())
     val fetchedGroqModels: StateFlow<List<String>> = _fetchedGroqModels.asStateFlow()
 
-    fun fetchAvailableModels(provider: AiProvider, keyOverride: String) {
+    private val _fetchedOpenCodeModels = MutableStateFlow<List<String>>(emptyList())
+    val fetchedOpenCodeModels: StateFlow<List<String>> = _fetchedOpenCodeModels.asStateFlow()
+
+    private val _chatMessages = MutableStateFlow(
+        listOf(
+            AiChatMessage(
+                isUser = false,
+                text = "أهلاً بك ✨ أنا مساعد VeloDL الذكي. قل لي مثلاً: «ابحث عن شرح Kotlin وحمّله» أو الصق رابطاً مباشراً أو اطلب «رتّب المكتبة»."
+            )
+        )
+    )
+    val chatMessages: StateFlow<List<AiChatMessage>> = _chatMessages.asStateFlow()
+
+    private val _isChatBusy = MutableStateFlow(false)
+    val isChatBusy: StateFlow<Boolean> = _isChatBusy.asStateFlow()
+
+    private val _organizeProposals = MutableStateFlow<List<LibraryMoveProposal>>(emptyList())
+    val organizeProposals: StateFlow<List<LibraryMoveProposal>> = _organizeProposals.asStateFlow()
+
+    private val _isOrganizingLibrary = MutableStateFlow(false)
+    val isOrganizingLibrary: StateFlow<Boolean> = _isOrganizingLibrary.asStateFlow()
+
+    fun fetchAvailableModels(provider: AiProvider, keyOverride: String, baseUrlOverride: String = "") {
         if (_isAiBusy.value) return
         viewModelScope.launch(Dispatchers.IO) {
             _isAiBusy.value = true
             _aiTestStatus.value = "جاري جلب النماذج المتاحة من ${provider.label}…"
-            val res = app.aiClient.listAvailableModels(provider, keyOverride)
+            val res = app.aiClient.listAvailableModels(
+                provider = provider,
+                apiKeyOverride = keyOverride,
+                baseUrlOverride = baseUrlOverride.ifBlank { settings.value.opencodeBaseUrl }
+            )
             _isAiBusy.value = false
             res.fold(
                 onSuccess = { models ->
@@ -957,6 +987,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 settingsRepo.updateGroqModel(models.first())
                             }
                         }
+                        AiProvider.OPENCODE -> {
+                            _fetchedOpenCodeModels.value = models
+                            if (settings.value.opencodeModel !in models) {
+                                settingsRepo.updateOpenCodeModel(models.first())
+                            }
+                        }
                         AiProvider.AUTO -> Unit
                     }
                     val msg = "تم جلب ${models.size} نموذجاً من ${provider.label} ✅"
@@ -974,6 +1010,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun getSavedGeminiKey(): String = app.aiKeyStore.getGeminiKey()
     fun getSavedGroqKey(): String = app.aiKeyStore.getGroqKey()
+    fun getSavedOpenCodeKey(): String = app.aiKeyStore.getOpenCodeKey()
 
     fun saveGeminiKey(key: String) {
         app.aiKeyStore.setGeminiKey(key)
@@ -985,23 +1022,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitMessage(if (key.isBlank()) "تم مسح مفتاح Groq" else "تم حفظ مفتاح Groq مشفّراً على الجهاز")
     }
 
+    fun saveOpenCodeKey(key: String) {
+        app.aiKeyStore.setOpenCodeKey(key)
+        emitMessage(if (key.isBlank()) "تم مسح مفتاح OpenCode" else "تم حفظ مفتاح OpenCode مشفّراً على الجهاز")
+    }
+
     fun updateAiProviderMode(mode: String) = viewModelScope.launch { settingsRepo.updateAiProviderMode(mode) }
     fun updateGeminiModel(model: String) = viewModelScope.launch { settingsRepo.updateGeminiModel(model) }
     fun updateGroqModel(model: String) = viewModelScope.launch { settingsRepo.updateGroqModel(model) }
+    fun updateOpenCodeBaseUrl(url: String) = viewModelScope.launch { settingsRepo.updateOpenCodeBaseUrl(url) }
+    fun updateOpenCodeModel(model: String) = viewModelScope.launch { settingsRepo.updateOpenCodeModel(model) }
     fun updateAiAutoTranslateTitles(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiAutoTranslateTitles(enabled) }
     fun updateAiAutoTranslateSrt(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiAutoTranslateSrt(enabled) }
+    fun updateAiAutoOrganizeOnDownload(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiAutoOrganizeOnDownload(enabled) }
+    fun updateAiChatAutoDownload(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiChatAutoDownload(enabled) }
     fun updateAiWifiOnly(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiWifiOnly(enabled) }
     fun resetAiUsage() {
         app.aiMetadataStore.resetUsage()
         emitMessage("تم تصفير عدّاد استخدام الذكاء الاصطناعي")
     }
 
-    fun testAiConnection(provider: AiProvider, keyOverride: String, model: String) {
+    fun testAiConnection(provider: AiProvider, keyOverride: String, model: String, baseUrlOverride: String = "") {
         if (_isAiBusy.value) return
         viewModelScope.launch(Dispatchers.IO) {
             _isAiBusy.value = true
             _aiTestStatus.value = "جاري اختبار الاتصال…"
-            val res = app.aiClient.testConnection(provider, keyOverride, model)
+            val res = app.aiClient.testConnection(
+                provider = provider,
+                apiKeyOverride = keyOverride,
+                model = model,
+                baseUrlOverride = baseUrlOverride.ifBlank { settings.value.opencodeBaseUrl }
+            )
             _isAiBusy.value = false
             res.fold(
                 onSuccess = { msg ->
@@ -1014,6 +1065,201 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     emitMessage(m)
                 }
             )
+        }
+    }
+
+    fun clearAiChat() {
+        _chatMessages.value = listOf(
+            AiChatMessage(
+                isUser = false,
+                text = "تم مسح المحادثة. كيف أساعدك الآن؟"
+            )
+        )
+    }
+
+    fun sendAiChatMessage(userText: String) {
+        val clean = userText.trim()
+        if (clean.isBlank() || _isChatBusy.value) return
+        _chatMessages.update { it + AiChatMessage(isUser = true, text = clean) }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isChatBusy.value = true
+            val fresh = settings.value
+            val historySnapshot = _chatMessages.value
+            val intentRes = app.aiMediaService.chatTurn(historySnapshot, clean, fresh)
+            intentRes.fold(
+                onSuccess = { intent ->
+                    when (intent) {
+                        is AiChatIntent.Search -> {
+                            _chatMessages.update {
+                                it + AiChatMessage(isUser = false, text = "${intent.reply}\n🔎 «${intent.query}»")
+                            }
+                            val searchRes = engine.searchYouTube(
+                                query = intent.query,
+                                limit = 5,
+                                youtubeClient = fresh.youtubeClient,
+                                cookiesContent = fresh.cookiesContent,
+                                autoSyncBrowserCookies = fresh.autoSyncBrowserCookies
+                            )
+                            searchRes.fold(
+                                onSuccess = { list ->
+                                    if (list.isEmpty()) {
+                                        _chatMessages.update {
+                                            it + AiChatMessage(isUser = false, text = "لم أجد نتائج مطابقة. جرّب كلمات أوضح.")
+                                        }
+                                    } else {
+                                        val auto = fresh.aiChatAutoDownload
+                                        if (auto) {
+                                            val first = list.first()
+                                            enqueueFromAi(first, intent.audioOnly, intent.maxHeight, intent.withSubtitles)
+                                            _chatMessages.update {
+                                                it + AiChatMessage(
+                                                    isUser = false,
+                                                    text = "بدأ تحميل أول نتيجة تلقائياً ✅ (وإليك باقي النتائج):",
+                                                    results = list
+                                                )
+                                            }
+                                        } else {
+                                            _chatMessages.update {
+                                                it + AiChatMessage(
+                                                    isUser = false,
+                                                    text = "وجدت ${list.size} نتائج — اختر الفيديو للتحميل:",
+                                                    results = list
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onFailure = { err ->
+                                    _chatMessages.update {
+                                        it + AiChatMessage(isUser = false, text = "تعذر البحث عبر YouTube: ${err.message}")
+                                    }
+                                }
+                            )
+                        }
+                        is AiChatIntent.DirectDownload -> {
+                            val item = AiSearchResult(title = clean.take(60), url = intent.url)
+                            enqueueFromAi(item, intent.audioOnly, intent.maxHeight, intent.withSubtitles)
+                            _chatMessages.update {
+                                it + AiChatMessage(isUser = false, text = "${intent.reply}\n⬇️ تمت إضافة الرابط إلى طابور التحميل.")
+                            }
+                        }
+                        is AiChatIntent.OrganizeLibrary -> {
+                            _chatMessages.update { it + AiChatMessage(isUser = false, text = intent.reply) }
+                            requestLibraryOrganizationPreview()
+                        }
+                        is AiChatIntent.ReplyOnly -> {
+                            _chatMessages.update { it + AiChatMessage(isUser = false, text = intent.reply) }
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _chatMessages.update {
+                        it + AiChatMessage(isUser = false, text = "⚠️ ${err.message ?: "تعذر الاتصال بالذكاء الاصطناعي"}")
+                    }
+                }
+            )
+            _isChatBusy.value = false
+        }
+    }
+
+    fun downloadSearchResult(result: AiSearchResult) {
+        enqueueFromAi(result, audioOnly = false, maxHeight = null, withSubtitles = false)
+        emitMessage("تمت إضافة «${result.title.take(36)}» إلى التحميلات ⬇️")
+    }
+
+    private fun enqueueFromAi(
+        result: AiSearchResult,
+        audioOnly: Boolean,
+        maxHeight: Int?,
+        withSubtitles: Boolean
+    ) {
+        val s = settings.value
+        val preset = when {
+            maxHeight == null -> s.defaultQuality
+            maxHeight >= 2160 -> QualityPreset.UHD_4K
+            maxHeight >= 1440 -> QualityPreset.QHD_2K
+            maxHeight >= 1080 -> QualityPreset.FHD_1080
+            maxHeight >= 720 -> QualityPreset.HD_720
+            maxHeight >= 480 -> QualityPreset.SD_480
+            else -> QualityPreset.LOW_360
+        }
+        val mediaType = if (audioOnly) MediaType.AUDIO else MediaType.VIDEO
+        val config = DownloadConfig(
+            url = result.url,
+            mediaType = mediaType,
+            videoContainer = s.defaultVideoContainer,
+            audioContainer = s.defaultAudioContainer,
+            audioBitrateKbps = if (audioOnly) 192 else null,
+            qualityPreset = preset,
+            embedMetadata = s.embedMetadata,
+            embedThumbnail = s.embedThumbnail,
+            downloadSubtitles = withSubtitles || s.defaultDownloadSubtitles,
+            subtitleLangs = s.defaultSubtitleLangs,
+            useSponsorBlock = s.useSponsorBlock,
+            concurrentFragments = s.concurrentFragments,
+            youtubeClient = s.youtubeClient,
+            preventRedownload = s.preventRedownload,
+            organizeByChannel = s.organizeByChannel,
+            speedLimitKBps = s.speedLimitKBps
+        )
+        val preview = MediaPreview(
+            url = result.url,
+            title = result.title,
+            uploader = result.channel,
+            durationSeconds = result.durationSeconds,
+            thumbnailUrl = result.thumbnailUrl
+        )
+        downloadManager.enqueueDownload(config, preview)
+    }
+
+    fun requestLibraryOrganizationPreview() {
+        if (_isOrganizingLibrary.value) return
+        val items = _localLibrary.value
+        if (items.isEmpty()) {
+            emitMessage("المكتبة فارغة حالياً")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isOrganizingLibrary.value = true
+            emitMessage("✨ جاري تحليل الملفات واقتراح الترتيب الذكي…")
+            val res = app.aiMediaService.proposeLibraryOrganization(items, settings.value)
+            _isOrganizingLibrary.value = false
+            res.fold(
+                onSuccess = { proposals ->
+                    if (proposals.isEmpty()) {
+                        emitMessage("كل الملفات منظمة ومسمّاة بشكل ممتاز بالفعل ✅")
+                    } else {
+                        _organizeProposals.value = proposals
+                    }
+                },
+                onFailure = { err ->
+                    emitMessage(err.message ?: "تعذر تحليل المكتبة")
+                }
+            )
+        }
+    }
+
+    fun dismissOrganizeProposals() {
+        _organizeProposals.value = emptyList()
+    }
+
+    fun applyOrganizeProposals() {
+        val proposals = _organizeProposals.value
+        if (proposals.isEmpty()) return
+        _organizeProposals.value = emptyList()
+        viewModelScope.launch(Dispatchers.IO) {
+            _isOrganizingLibrary.value = true
+            var ok = 0
+            val byUri = _localLibrary.value.associateBy { it.uriString }
+            for (p in proposals) {
+                val item = byUri[p.uriString] ?: continue
+                if (LocalLibrary.moveAndRenameItem(app, item, p.targetFolder, p.newFileName)) {
+                    ok += 1
+                }
+            }
+            _isOrganizingLibrary.value = false
+            refreshLocalLibrary()
+            emitMessage("تم تنظيم وإعادة تسمية $ok / ${proposals.size} ملف بنجاح ✨")
         }
     }
 
