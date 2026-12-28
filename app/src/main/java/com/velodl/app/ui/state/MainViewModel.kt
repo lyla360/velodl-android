@@ -9,6 +9,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.velodl.app.BuildConfig
 import com.velodl.app.VeloDLApp
+import com.velodl.app.ai.AiMediaMeta
+import com.velodl.app.ai.AiProvider
+import com.velodl.app.ai.AiUsageStats
 import com.velodl.app.data.AppSettings
 import com.velodl.app.data.AudioContainer
 import com.velodl.app.data.DownloadConfig
@@ -905,6 +908,123 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun updateSpeedLimitKBps(kbps: Int) = viewModelScope.launch { settingsRepo.updateSpeedLimitKBps(kbps) }
     fun setOnboardingSeen() = viewModelScope.launch { settingsRepo.updateOnboardingSeen(true) }
+
+    // --- Video Player Settings ---
+    fun updateAutoPlayNext(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAutoPlayNext(enabled) }
+    fun updateAutoAdvanceSeconds(seconds: Int) = viewModelScope.launch { settingsRepo.updateAutoAdvanceSeconds(seconds) }
+    fun updateSeekStepSeconds(seconds: Int) = viewModelScope.launch { settingsRepo.updateSeekStepSeconds(seconds) }
+    fun updateRememberPlaybackSpeed(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateRememberPlaybackSpeed(enabled) }
+
+    // --- AI (Gemini & Groq) State & Actions ---
+    val aiMetadata: StateFlow<Map<String, AiMediaMeta>> = app.aiMetadataStore.entries
+    val aiUsage: StateFlow<AiUsageStats> = app.aiMetadataStore.usage
+
+    private val _isAiBusy = MutableStateFlow(false)
+    val isAiBusy: StateFlow<Boolean> = _isAiBusy.asStateFlow()
+
+    private val _aiTestStatus = MutableStateFlow<String?>(null)
+    val aiTestStatus: StateFlow<String?> = _aiTestStatus.asStateFlow()
+
+    fun getSavedGeminiKey(): String = app.aiKeyStore.getGeminiKey()
+    fun getSavedGroqKey(): String = app.aiKeyStore.getGroqKey()
+
+    fun saveGeminiKey(key: String) {
+        app.aiKeyStore.setGeminiKey(key)
+        emitMessage(if (key.isBlank()) "تم مسح مفتاح Gemini" else "تم حفظ مفتاح Gemini مشفّراً على الجهاز")
+    }
+
+    fun saveGroqKey(key: String) {
+        app.aiKeyStore.setGroqKey(key)
+        emitMessage(if (key.isBlank()) "تم مسح مفتاح Groq" else "تم حفظ مفتاح Groq مشفّراً على الجهاز")
+    }
+
+    fun updateAiProviderMode(mode: String) = viewModelScope.launch { settingsRepo.updateAiProviderMode(mode) }
+    fun updateGeminiModel(model: String) = viewModelScope.launch { settingsRepo.updateGeminiModel(model) }
+    fun updateGroqModel(model: String) = viewModelScope.launch { settingsRepo.updateGroqModel(model) }
+    fun updateAiAutoTranslateTitles(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiAutoTranslateTitles(enabled) }
+    fun updateAiAutoTranslateSrt(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiAutoTranslateSrt(enabled) }
+    fun updateAiWifiOnly(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiWifiOnly(enabled) }
+    fun resetAiUsage() {
+        app.aiMetadataStore.resetUsage()
+        emitMessage("تم تصفير عدّاد استخدام الذكاء الاصطناعي")
+    }
+
+    fun testAiConnection(provider: AiProvider, keyOverride: String, model: String) {
+        if (_isAiBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAiBusy.value = true
+            _aiTestStatus.value = "جاري اختبار الاتصال…"
+            val res = app.aiClient.testConnection(provider, keyOverride, model)
+            _isAiBusy.value = false
+            res.fold(
+                onSuccess = { msg ->
+                    _aiTestStatus.value = "✅ $msg"
+                    emitMessage(msg)
+                },
+                onFailure = { err ->
+                    val m = err.message ?: "فشل الاتصال"
+                    _aiTestStatus.value = "❌ $m"
+                    emitMessage(m)
+                }
+            )
+        }
+    }
+
+    fun translateTitleWithAi(mediaKey: String, rawTitle: String) {
+        if (_isAiBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAiBusy.value = true
+            emitMessage("جاري ترجمة العنوان للعربية ✨…")
+            val res = app.aiMediaService.translateTitle(mediaKey, rawTitle, settings.value, force = true)
+            _isAiBusy.value = false
+            res.fold(
+                onSuccess = { arabic -> emitMessage("تمت الترجمة: $arabic") },
+                onFailure = { err -> emitMessage(err.message ?: "تعذرت ترجمة العنوان") }
+            )
+        }
+    }
+
+    fun translateBatchTitlesWithAi(items: List<Pair<String, String>>) {
+        if (_isAiBusy.value || items.isEmpty()) return
+        if (!app.aiKeyStore.hasAnyKey()) {
+            emitMessage("أضف مفتاح Gemini أو Groq أولاً من الإعدادات")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAiBusy.value = true
+            var okCount = 0
+            val s = settings.value
+            val targets = items.take(20)
+            emitMessage("جاري ترجمة ${targets.size} عنواناً للعربية…")
+            for ((key, rawTitle) in targets) {
+                val res = app.aiMediaService.translateTitle(key, rawTitle, s, force = false)
+                if (res.isSuccess) okCount += 1
+            }
+            _isAiBusy.value = false
+            emitMessage("تمت ترجمة $okCount / ${targets.size} عنواناً بنجاح ✨")
+        }
+    }
+
+    fun translateSubtitleWithAi(mediaKey: String, uriString: String?, filePath: String?, title: String) {
+        if (_isAiBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAiBusy.value = true
+            emitMessage("جاري تجهيز وترجمة الترجمة للعربية…")
+            val uri = uriString?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            val res = app.aiMediaService.autoFindAndTranslateSubtitle(
+                mediaKey = mediaKey,
+                videoUri = uri,
+                filePath = filePath,
+                originalTitle = title,
+                settings = settings.value
+            )
+            _isAiBusy.value = false
+            res.fold(
+                onSuccess = { emitMessage("تم حفظ الترجمة العربية (.ar.srt) ✨ وستعمل تلقائياً داخل المشغّل") },
+                onFailure = { err -> emitMessage(err.message ?: "تعذرت ترجمة ملف الترجمة") }
+            )
+        }
+    }
 
     /** Public snackbar entry point so screens don't need Toasts. */
     fun showMessage(text: String) = emitMessage(text)

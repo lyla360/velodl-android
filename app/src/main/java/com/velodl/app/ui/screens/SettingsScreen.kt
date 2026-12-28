@@ -76,7 +76,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.velodl.app.BuildConfig
 import com.velodl.app.R
+import com.velodl.app.ai.AiClient
+import com.velodl.app.ai.AiProvider
 import com.velodl.app.data.AppSettings
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import com.velodl.app.data.AudioContainer
 import com.velodl.app.data.QualityPreset
 import com.velodl.app.data.ThemeMode
@@ -197,7 +201,7 @@ fun SettingsScreen(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("عام", "أدوات التحميل", "المحرك والتطبيقات المدمجة", "التنظيم الذكي", "معلومات").forEach { sectionTitle ->
+            listOf("عام", "قارئ الفيديو", "الذكاء الاصطناعي", "أدوات التحميل", "المحرك والتطبيقات المدمجة", "التنظيم الذكي", "معلومات").forEach { sectionTitle ->
                 AssistChip(
                     onClick = {
                         val target = (sectionOffsets[sectionTitle] ?: 0).coerceAtLeast(0)
@@ -581,6 +585,83 @@ fun SettingsScreen(
             StoragePanel()
         }
 
+        // Video Player Pro Settings
+        SettingsGroupSection(
+            title = "قارئ الفيديو",
+            subtitle = "الانتقال التلقائي للحلقات، التجاوز المتراكم، والسرعة",
+            modifier = Modifier.onPlaced { sectionOffsets["قارئ الفيديو"] = it.positionInParent().y.toInt() }
+        ) {
+            SettingsToggleRow(
+                icon = AppIcons.VideoLibrary,
+                title = "الانتقال التلقائي للحلقة التالية",
+                subtitle = "عند انتهاء الفيديو يظهر عدّ تنازلي ثم يبدأ الفيديو التالي من القائمة",
+                checked = settings.autoPlayNext,
+                onCheckedChange = viewModel::updateAutoPlayNext
+            )
+            if (settings.autoPlayNext) {
+                SettingsDivider()
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text(
+                        text = "مدة العد التنازلي قبل الانتقال (${settings.autoAdvanceSeconds} ث)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 6.dp)
+                    ) {
+                        listOf(3, 5, 8, 10).forEach { sec ->
+                            FilterChip(
+                                selected = settings.autoAdvanceSeconds == sec,
+                                onClick = { viewModel.updateAutoAdvanceSeconds(sec) },
+                                label = { Text("$sec ث") }
+                            )
+                        }
+                    }
+                }
+            }
+            SettingsDivider()
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Text(
+                    text = "خطوة التجاوز بالضغط المزدوج (${settings.seekStepSeconds} ث)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "تتراكم مع توالي الضغط السريع: ${settings.seekStepSeconds} ← ${settings.seekStepSeconds * 2} ← ${settings.seekStepSeconds * 3} ث",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 6.dp)
+                ) {
+                    listOf(5, 10, 15, 30).forEach { sec ->
+                        FilterChip(
+                            selected = settings.seekStepSeconds == sec,
+                            onClick = { viewModel.updateSeekStepSeconds(sec) },
+                            label = { Text("$sec ث") }
+                        )
+                    }
+                }
+            }
+            SettingsDivider()
+            SettingsToggleRow(
+                icon = Icons.Rounded.Refresh,
+                title = "تذكّر سرعة التشغيل",
+                subtitle = "الاحتفاظ بآخر سرعة تشغيل بين الفيديوهات",
+                checked = settings.rememberPlaybackSpeed,
+                onCheckedChange = viewModel::updateRememberPlaybackSpeed
+            )
+        }
+
+        // AI Settings (Gemini & Groq — encrypted locally via Android Keystore)
+        AiSettingsSection(
+            settings = settings,
+            viewModel = viewModel,
+            modifier = Modifier.onPlaced { sectionOffsets["الذكاء الاصطناعي"] = it.positionInParent().y.toInt() }
+        )
+
         // 5. Info
         SettingsGroupSection(
             title = "معلومات",
@@ -652,6 +733,180 @@ fun SettingsScreen(
                 TextButton(onClick = { showCookiesDialog = false }) { Text("إلغاء") }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiSettingsSection(
+    settings: AppSettings,
+    viewModel: MainViewModel,
+    modifier: Modifier = Modifier
+) {
+    var geminiDraft by remember { mutableStateOf(viewModel.getSavedGeminiKey()) }
+    var groqDraft by remember { mutableStateOf(viewModel.getSavedGroqKey()) }
+    var showGeminiKey by remember { mutableStateOf(false) }
+    var showGroqKey by remember { mutableStateOf(false) }
+    val isAiBusy by viewModel.isAiBusy.collectAsState()
+    val testStatus by viewModel.aiTestStatus.collectAsState()
+    val usage by viewModel.aiUsage.collectAsState()
+
+    SettingsGroupSection(
+        title = "الذكاء الاصطناعي ✨",
+        subtitle = "Gemini & Groq — مفاتيحك مشفّرة محلياً عبر Android Keystore",
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "المزوّد المفضّل",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AiProvider.entries.forEach { provider ->
+                    FilterChip(
+                        selected = settings.aiProviderMode.equals(provider.id, ignoreCase = true),
+                        onClick = { viewModel.updateAiProviderMode(provider.id) },
+                        label = { Text(provider.label) }
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = geminiDraft,
+                onValueChange = { geminiDraft = it },
+                label = { Text("مفتاح Gemini API") },
+                placeholder = { Text("AIza...") },
+                singleLine = true,
+                visualTransformation = if (showGeminiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    TextButton(onClick = { showGeminiKey = !showGeminiKey }) {
+                        Text(if (showGeminiKey) "إخفاء" else "إظهار")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { viewModel.saveGeminiKey(geminiDraft) },
+                    colors = ButtonDefaults.buttonColors(containerColor = VeloGold, contentColor = VeloGoldOn),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("حفظ Gemini", fontWeight = FontWeight.Bold) }
+                OutlinedButton(
+                    enabled = !isAiBusy,
+                    onClick = { viewModel.testAiConnection(AiProvider.GEMINI, geminiDraft, settings.geminiModel) },
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("اختبار") }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AiClient.GEMINI_MODELS.forEach { model ->
+                    FilterChip(
+                        selected = settings.geminiModel == model,
+                        onClick = { viewModel.updateGeminiModel(model) },
+                        label = { Text(model, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+
+            OutlinedTextField(
+                value = groqDraft,
+                onValueChange = { groqDraft = it },
+                label = { Text("مفتاح Groq API") },
+                placeholder = { Text("gsk_...") },
+                singleLine = true,
+                visualTransformation = if (showGroqKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    TextButton(onClick = { showGroqKey = !showGroqKey }) {
+                        Text(if (showGroqKey) "إخفاء" else "إظهار")
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { viewModel.saveGroqKey(groqDraft) },
+                    colors = ButtonDefaults.buttonColors(containerColor = VeloGold, contentColor = VeloGoldOn),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("حفظ Groq", fontWeight = FontWeight.Bold) }
+                OutlinedButton(
+                    enabled = !isAiBusy,
+                    onClick = { viewModel.testAiConnection(AiProvider.GROQ, groqDraft, settings.groqModel) },
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text("اختبار") }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                AiClient.GROQ_MODELS.forEach { model ->
+                    FilterChip(
+                        selected = settings.groqModel == model,
+                        onClick = { viewModel.updateGroqModel(model) },
+                        label = { Text(model, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
+
+            if (!testStatus.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = testStatus.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+        }
+
+        SettingsDivider()
+        SettingsToggleRow(
+            icon = AppIcons.Tune,
+            title = "ترجمة العناوين للعربية تلقائياً",
+            subtitle = "بعد اكتمال كل تحميل (يحفظ العنوان الأصلي دون كسر كشف المكررات)",
+            checked = settings.aiAutoTranslateTitles,
+            onCheckedChange = viewModel::updateAiAutoTranslateTitles
+        )
+        SettingsDivider()
+        SettingsToggleRow(
+            icon = AppIcons.Video,
+            title = "ترجمة ملفات SRT للعربية تلقائياً",
+            subtitle = "إذا لم تتوفر ترجمة عربية يستخرج/يقرأ الترجمة المتوفرة ويحفظها كـ .ar.srt",
+            checked = settings.aiAutoTranslateSrt,
+            onCheckedChange = viewModel::updateAiAutoTranslateSrt
+        )
+        SettingsDivider()
+        SettingsToggleRow(
+            icon = AppIcons.Shield,
+            title = "تشغيل الذكاء على Wi-Fi فقط",
+            subtitle = "توفير باقة بيانات الهاتف من أي طلبات AI تلقائية",
+            checked = settings.aiWifiOnly,
+            onCheckedChange = viewModel::updateAiWifiOnly
+        )
+        SettingsDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "الاستخدام التقريبي: ${usage.requestsCount} طلب • ${usage.approxTokens} token",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(onClick = { viewModel.resetAiUsage() }) { Text("تصفير") }
+        }
     }
 }
 

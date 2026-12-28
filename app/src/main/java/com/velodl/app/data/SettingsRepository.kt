@@ -49,6 +49,16 @@ class SettingsRepository(private val context: Context) {
         val CUSTOM_PWA_APPS = stringPreferencesKey("custom_pwa_apps")
         val SPEED_LIMIT_KBPS = intPreferencesKey("speed_limit_kbps")
         val ONBOARDING_SEEN = booleanPreferencesKey("onboarding_seen")
+        val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
+        val AUTO_ADVANCE_SECONDS = intPreferencesKey("auto_advance_seconds")
+        val SEEK_STEP_SECONDS = intPreferencesKey("seek_step_seconds")
+        val REMEMBER_PLAYBACK_SPEED = booleanPreferencesKey("remember_playback_speed")
+        val AI_PROVIDER_MODE = stringPreferencesKey("ai_provider_mode")
+        val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val GROQ_MODEL = stringPreferencesKey("groq_model")
+        val AI_AUTO_TRANSLATE_TITLES = booleanPreferencesKey("ai_auto_translate_titles")
+        val AI_AUTO_TRANSLATE_SRT = booleanPreferencesKey("ai_auto_translate_srt")
+        val AI_WIFI_ONLY = booleanPreferencesKey("ai_wifi_only")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -96,7 +106,17 @@ class SettingsRepository(private val context: Context) {
             libraryTreeUri = prefs[Keys.LIBRARY_TREE_URI] ?: "",
             customPwaApps = customApps,
             speedLimitKBps = (prefs[Keys.SPEED_LIMIT_KBPS] ?: 0).coerceAtLeast(0),
-            onboardingSeen = prefs[Keys.ONBOARDING_SEEN] ?: false
+            onboardingSeen = prefs[Keys.ONBOARDING_SEEN] ?: false,
+            autoPlayNext = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
+            autoAdvanceSeconds = (prefs[Keys.AUTO_ADVANCE_SECONDS] ?: 5).coerceIn(2, 15),
+            seekStepSeconds = (prefs[Keys.SEEK_STEP_SECONDS] ?: 10).coerceIn(5, 60),
+            rememberPlaybackSpeed = prefs[Keys.REMEMBER_PLAYBACK_SPEED] ?: false,
+            aiProviderMode = prefs[Keys.AI_PROVIDER_MODE] ?: "AUTO",
+            geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: "gemini-2.5-flash",
+            groqModel = prefs[Keys.GROQ_MODEL]?.takeIf { it.isNotBlank() } ?: "llama-3.3-70b-versatile",
+            aiAutoTranslateTitles = prefs[Keys.AI_AUTO_TRANSLATE_TITLES] ?: false,
+            aiAutoTranslateSrt = prefs[Keys.AI_AUTO_TRANSLATE_SRT] ?: false,
+            aiWifiOnly = prefs[Keys.AI_WIFI_ONLY] ?: true
         )
     }
 
@@ -211,6 +231,46 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateOnboardingSeen(seen: Boolean) {
         context.dataStore.edit { it[Keys.ONBOARDING_SEEN] = seen }
+    }
+
+    suspend fun updateAutoPlayNext(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_PLAY_NEXT] = enabled }
+    }
+
+    suspend fun updateAutoAdvanceSeconds(seconds: Int) {
+        context.dataStore.edit { it[Keys.AUTO_ADVANCE_SECONDS] = seconds.coerceIn(2, 15) }
+    }
+
+    suspend fun updateSeekStepSeconds(seconds: Int) {
+        context.dataStore.edit { it[Keys.SEEK_STEP_SECONDS] = seconds.coerceIn(5, 60) }
+    }
+
+    suspend fun updateRememberPlaybackSpeed(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.REMEMBER_PLAYBACK_SPEED] = enabled }
+    }
+
+    suspend fun updateAiProviderMode(mode: String) {
+        context.dataStore.edit { it[Keys.AI_PROVIDER_MODE] = mode }
+    }
+
+    suspend fun updateGeminiModel(model: String) {
+        context.dataStore.edit { it[Keys.GEMINI_MODEL] = model.trim().ifBlank { "gemini-2.5-flash" } }
+    }
+
+    suspend fun updateGroqModel(model: String) {
+        context.dataStore.edit { it[Keys.GROQ_MODEL] = model.trim().ifBlank { "llama-3.3-70b-versatile" } }
+    }
+
+    suspend fun updateAiAutoTranslateTitles(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AI_AUTO_TRANSLATE_TITLES] = enabled }
+    }
+
+    suspend fun updateAiAutoTranslateSrt(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AI_AUTO_TRANSLATE_SRT] = enabled }
+    }
+
+    suspend fun updateAiWifiOnly(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AI_WIFI_ONLY] = enabled }
     }
 
     suspend fun saveCustomPwaApps(apps: List<PwaApp>) {

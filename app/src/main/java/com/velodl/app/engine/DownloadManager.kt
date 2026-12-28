@@ -43,6 +43,9 @@ class DownloadManager(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<String, Job>()
+
+    /** Optional background hook invoked after a download completes (used by AiMediaService). */
+    var onMediaCompleted: ((mediaKey: String, title: String, uri: Uri?, filePath: String?) -> Unit)? = null
     private val pausingForWifiIds = ConcurrentHashMap.newKeySet<String>()
     private val manualPauseIds = ConcurrentHashMap.newKeySet<String>()
     private val policyMutex = Mutex()
@@ -584,6 +587,13 @@ class DownloadManager(
                                 fileSizeBytes = exported.sizeBytes
                             )
                         }
+                        val mediaKey = exported.uriString?.takeIf { it.isNotBlank() } ?: exported.displayPath
+                        onMediaCompleted?.invoke(
+                            mediaKey,
+                            finalTitle,
+                            exported.uriString?.let { runCatching { Uri.parse(it) }.getOrNull() },
+                            exported.displayPath
+                        )
                     },
                     onFailure = { error ->
                         val wasPausedForWifi = pausingForWifiIds.remove(taskId) ||

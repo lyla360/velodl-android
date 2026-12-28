@@ -1,0 +1,244 @@
+package com.velodl.app.ai
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+enum class AiProvider(val id: String, val label: String) {
+    AUTO("AUTO", "تلقائي (Gemini ثم Groq)"),
+    GEMINI("GEMINI", "Gemini"),
+    GROQ("GROQ", "Groq");
+
+    companion object {
+        fun fromId(raw: String): AiProvider =
+            entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
+data class AiCompletionResult(
+    val text: String,
+    val providerUsed: AiProvider,
+    val estimatedTokens: Int
+)
+
+/**
+ * Lightweight Gemini + Groq client over HttpURLConnection (no heavy SDKs).
+ * Supports automatic fallback when the primary provider returns 429/5xx or fails.
+ */
+class AiClient(
+    private val keyStore: AiKeyStore,
+    private val onUsage: (requests: Int, tokens: Int) -> Unit = { _, _ -> }
+) {
+
+    fun complete(
+        prompt: String,
+        systemInstruction: String = "",
+        providerMode: AiProvider = AiProvider.AUTO,
+        geminiModel: String = DEFAULT_GEMINI_MODEL,
+        groqModel: String = DEFAULT_GROQ_MODEL,
+        temperature: Double = 0.2
+    ): Result<AiCompletionResult> {
+        val geminiKey = keyStore.getGeminiKey()
+        val groqKey = keyStore.getGroqKey()
+
+        val chain = when (providerMode) {
+            AiProvider.GEMINI -> listOf(AiProvider.GEMINI to geminiKey)
+            AiProvider.GROQ -> listOf(AiProvider.GROQ to groqKey)
+            AiProvider.AUTO -> buildList {
+                if (geminiKey.isNotBlank()) add(AiProvider.GEMINI to geminiKey)
+                if (groqKey.isNotBlank()) add(AiProvider.GROQ to groqKey)
+            }
+        }.filter { it.second.isNotBlank() }
+
+        if (chain.isEmpty()) {
+            return Result.failure(
+                IllegalStateException("أضف مفتاح Gemini أو Groq أولاً من الإعدادات → الذكاء الاصطناعي")
+            )
+        }
+
+        var lastError: Throwable? = null
+        for ((provider, key) in chain) {
+            val attempt = when (provider) {
+                AiProvider.GEMINI -> callGemini(
+                    apiKey = key,
+                    model = geminiModel.ifBlank { DEFAULT_GEMINI_MODEL },
+                    prompt = prompt,
+                    systemInstruction = systemInstruction,
+                    temperature = temperature
+                )
+                AiProvider.GROQ -> callGroq(
+                    apiKey = key,
+                    model = groqModel.ifBlank { DEFAULT_GROQ_MODEL },
+                    prompt = prompt,
+                    systemInstruction = systemInstruction,
+                    temperature = temperature
+                )
+                AiProvider.AUTO -> continue
+            }
+            if (attempt.isSuccess) {
+                val res = attempt.getOrThrow()
+                onUsage(1, res.estimatedTokens)
+                return attempt
+            }
+            lastError = attempt.exceptionOrNull()
+        }
+
+        return Result.failure(
+            lastError ?: IllegalStateException("تعذر الاتصال بمزود الذكاء الاصطناعي")
+        )
+    }
+
+    fun testConnection(
+        provider: AiProvider,
+        apiKeyOverride: String,
+        model: String
+    ): Result<String> {
+        val key = apiKeyOverride.trim().ifBlank {
+            when (provider) {
+                AiProvider.GEMINI -> keyStore.getGeminiKey()
+                AiProvider.GROQ -> keyStore.getGroqKey()
+                AiProvider.AUTO -> return Result.failure(IllegalArgumentException("اختر مزوداً محدداً للاختبار"))
+            }
+        }
+        if (key.isBlank()) {
+            return Result.failure(IllegalStateException("أدخل المفتاح أولاً قبل الاختبار"))
+        }
+        val ping = "Reply with only the single word: OK"
+        val res = when (provider) {
+            AiProvider.GEMINI -> callGemini(key, model.ifBlank { DEFAULT_GEMINI_MODEL }, ping, "", 0.0)
+            AiProvider.GROQ -> callGroq(key, model.ifBlank { DEFAULT_GROQ_MODEL }, ping, "", 0.0)
+            AiProvider.AUTO -> return Result.failure(IllegalArgumentException("اختر مزوداً محدداً"))
+        }
+        return res.map { "متصل بنجاح (${provider.label} • ${model.ifBlank { if (provider == AiProvider.GEMINI) DEFAULT_GEMINI_MODEL else DEFAULT_GROQ_MODEL }})" }
+    }
+
+    private fun callGemini(
+        apiKey: String,
+        model: String,
+        prompt: String,
+        systemInstruction: String,
+        temperature: Double
+    ): Result<AiCompletionResult> = runCatching {
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=${apiKey.trim()}"
+        val payload = JSONObject().apply {
+            if (systemInstruction.isNotBlank()) {
+                put("system_instruction", JSONObject().apply {
+                    put("parts", JSONArray().put(JSONObject().put("text", systemInstruction)))
+                })
+            }
+            put("contents", JSONArray().put(
+                JSONObject().apply {
+                    put("role", "user")
+                    put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                }
+            ))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", temperature)
+            })
+        }
+
+        val responseBody = postJson(endpoint, payload.toString(), headers = emptyMap())
+        val json = JSONObject(responseBody)
+        val candidates = json.optJSONArray("candidates")
+        val text = candidates
+            ?.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?.optJSONObject(0)
+            ?.optString("text")
+            ?.trim()
+            .orEmpty()
+        if (text.isBlank()) {
+            throw IOException("رد فارغ من Gemini")
+        }
+        val usage = json.optJSONObject("usageMetadata")?.optInt("totalTokenCount", 0) ?: 0
+        val estimated = if (usage > 0) usage else ((prompt.length + text.length) / 4).coerceAtLeast(1)
+        AiCompletionResult(text = text, providerUsed = AiProvider.GEMINI, estimatedTokens = estimated)
+    }
+
+    private fun callGroq(
+        apiKey: String,
+        model: String,
+        prompt: String,
+        systemInstruction: String,
+        temperature: Double
+    ): Result<AiCompletionResult> = runCatching {
+        val endpoint = "https://api.groq.com/openai/v1/chat/completions"
+        val messages = JSONArray().apply {
+            if (systemInstruction.isNotBlank()) {
+                put(JSONObject().put("role", "system").put("content", systemInstruction))
+            }
+            put(JSONObject().put("role", "user").put("content", prompt))
+        }
+        val payload = JSONObject().apply {
+            put("model", model.trim())
+            put("messages", messages)
+            put("temperature", temperature)
+        }
+        val responseBody = postJson(
+            urlStr = endpoint,
+            body = payload.toString(),
+            headers = mapOf("Authorization" to "Bearer ${apiKey.trim()}")
+        )
+        val json = JSONObject(responseBody)
+        val text = json.optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?.optString("content")
+            ?.trim()
+            .orEmpty()
+        if (text.isBlank()) {
+            throw IOException("رد فارغ من Groq")
+        }
+        val usage = json.optJSONObject("usage")?.optInt("total_tokens", 0) ?: 0
+        val estimated = if (usage > 0) usage else ((prompt.length + text.length) / 4).coerceAtLeast(1)
+        AiCompletionResult(text = text, providerUsed = AiProvider.GROQ, estimatedTokens = estimated)
+    }
+
+    private fun postJson(urlStr: String, body: String, headers: Map<String, String>): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 45_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Accept", "application/json")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        return try {
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val hint = when (code) {
+                    401, 403 -> "مفتاح API غير صالح أو مرفوض ($code)"
+                    429 -> "تم تجاوز حد الطلبات ($code)"
+                    else -> "خطأ من الخادم ($code): ${text.take(180)}"
+                }
+                throw IOException(hint)
+            }
+            text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    companion object {
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+
+        val GEMINI_MODELS = listOf(
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash"
+        )
+        val GROQ_MODELS = listOf(
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "qwen/qwen3-32b"
+        )
+    }
+}

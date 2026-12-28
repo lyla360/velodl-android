@@ -88,7 +88,10 @@ fun SubtitlesSheet(
     onSelectTrack: (TrackOption) -> Unit,
     onPickExternalFile: () -> Unit,
     onChangeAppearance: (SubtitleAppearance) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onTranslateSubtitleAi: (() -> Unit)? = null,
+    isTranslatingSubtitle: Boolean = false,
+    translateStatusText: String = ""
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -124,6 +127,28 @@ fun SubtitlesSheet(
                 colors = ButtonDefaults.buttonColors(containerColor = VeloGold, contentColor = VeloGoldOn)
             ) {
                 Text("+ فتح ملف ترجمة خارجي (.srt / .vtt / .ass)", fontWeight = FontWeight.Bold)
+            }
+
+            if (onTranslateSubtitleAi != null) {
+                OutlinedButton(
+                    onClick = { if (!isTranslatingSubtitle) onTranslateSubtitleAi() },
+                    enabled = !isTranslatingSubtitle,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.65f))
+                ) {
+                    Text(
+                        text = if (isTranslatingSubtitle) {
+                            translateStatusText.ifBlank { "جاري ترجمة الترجمة للعربية…" }
+                        } else {
+                            "✨ ترجمة ملف الترجمة للعربية بالذكاء الاصطناعي"
+                        },
+                        color = VeloGold,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (!externalSubtitleName.isNullOrBlank()) {
@@ -516,7 +541,9 @@ fun ProToolsSheet(
     onSetLoopB: () -> Unit,
     onClearLoop: () -> Unit,
     onSelectSleepMinutes: (Int?) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    autoPlayNext: Boolean = true,
+    onToggleAutoPlayNext: (() -> Unit)? = null
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -557,6 +584,14 @@ fun ProToolsSheet(
                     label = { Text(if (repeatOne) "تكرار الفيديو: مفعّل" else "تكرار الفيديو") },
                     colors = darkGoldChipColors()
                 )
+                if (onToggleAutoPlayNext != null) {
+                    FilterChip(
+                        selected = autoPlayNext,
+                        onClick = onToggleAutoPlayNext,
+                        label = { Text(if (autoPlayNext) "انتقال تلقائي: مفعّل" else "انتقال تلقائي") },
+                        colors = darkGoldChipColors()
+                    )
+                }
             }
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
@@ -694,3 +729,65 @@ private fun darkGoldChipColors() = FilterChipDefaults.filterChipColors(
     selectedContainerColor = VeloGold.copy(alpha = 0.22f),
     selectedLabelColor = VeloGold
 )
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QueueSheet(
+    titles: List<String>,
+    currentIndex: Int,
+    autoPlayNext: Boolean,
+    onToggleAutoPlayNext: () -> Unit,
+    onSelectIndex: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFF141418),
+        contentColor = Color.White,
+        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "قائمة التشغيل (${titles.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = VeloGold
+                )
+                FilterChip(
+                    selected = autoPlayNext,
+                    onClick = onToggleAutoPlayNext,
+                    label = { Text(if (autoPlayNext) "تلقائي ✓" else "تلقائي") },
+                    colors = darkGoldChipColors()
+                )
+            }
+
+            titles.forEachIndexed { idx, epTitle ->
+                val isCurrent = idx == currentIndex
+                TrackChoiceRow(
+                    title = "${idx + 1}. $epTitle",
+                    subtitle = if (isCurrent) "يُشغَّل الآن" else if (idx == currentIndex + 1) "التالي" else "",
+                    selected = isCurrent,
+                    onClick = {
+                        onSelectIndex(idx)
+                        onDismiss()
+                    }
+                )
+            }
+        }
+    }
+}

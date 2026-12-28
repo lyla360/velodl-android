@@ -97,17 +97,25 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.velodl.app.VideoPlayerActivity
+import com.velodl.app.ai.AiMediaMeta
 import com.velodl.app.data.DownloadStatus
 import com.velodl.app.data.DownloadTask
 import com.velodl.app.data.MediaType
 import com.velodl.app.engine.LocalLibrary
 import com.velodl.app.engine.LocalMediaItem
+import com.velodl.app.player.PlayerQueueItem
 import com.velodl.app.ui.components.AppIcons
 import com.velodl.app.ui.components.formatBytes
 import com.velodl.app.ui.components.formatEta
 import com.velodl.app.ui.state.MainViewModel
 import com.velodl.app.ui.theme.VeloGold
+import com.velodl.app.ui.theme.VeloGoldOn
 import java.io.File
+
+private enum class ScreenSection(val label: String) {
+    LIBRARY("المكتبة"),
+    DOWNLOADS("التحميلات")
+}
 
 private enum class FilesFilter(val label: String) {
     ALL("الكل"),
@@ -152,12 +160,42 @@ fun DownloadsScreen(
     val localLibrary by viewModel.localLibrary.collectAsState()
     val missingTaskIds by viewModel.missingTaskIds.collectAsState()
     val isScanningLibrary by viewModel.isScanningLibrary.collectAsState()
+    val aiMetadata by viewModel.aiMetadata.collectAsState()
+    val isAiBusy by viewModel.isAiBusy.collectAsState()
+    val playerPrefs = remember { context.getSharedPreferences("velodl_player_prefs", Context.MODE_PRIVATE) }
 
-    fun playLocalItem(item: LocalMediaItem) {
+    val activeDownloadCount = remember(tasks) {
+        tasks.count {
+            it.status == DownloadStatus.QUEUED ||
+                it.status == DownloadStatus.WAITING_WIFI ||
+                it.status == DownloadStatus.FETCHING ||
+                it.status == DownloadStatus.DOWNLOADING ||
+                it.status == DownloadStatus.MERGING
+        }
+    }
+    var activeSection by remember {
+        mutableStateOf(if (activeDownloadCount > 0) ScreenSection.DOWNLOADS else ScreenSection.LIBRARY)
+    }
+
+    fun playLocalItem(item: LocalMediaItem, queueSource: List<LocalMediaItem> = emptyList()) {
+        val displayTitle = aiMetadata[item.uriString]?.arabicTitle?.takeIf { it.isNotBlank() } ?: item.name
         if (item.isAudio) {
-            viewModel.playInMiniPlayer(item.uriString, null, item.name)
+            viewModel.playInMiniPlayer(item.uriString, null, displayTitle)
         } else {
-            VideoPlayerActivity.launch(context, item.uriString, null, item.name)
+            val videoQueue = queueSource.filter { !it.isAudio }
+            val startIdx = videoQueue.indexOfFirst { it.uriString == item.uriString }
+            if (videoQueue.size > 1 && startIdx >= 0) {
+                val qItems = videoQueue.map {
+                    PlayerQueueItem(
+                        uriString = it.uriString,
+                        filePath = null,
+                        title = aiMetadata[it.uriString]?.arabicTitle?.takeIf { t -> t.isNotBlank() } ?: it.name
+                    )
+                }
+                VideoPlayerActivity.launchQueue(context, qItems, startIdx)
+            } else {
+                VideoPlayerActivity.launch(context, item.uriString, null, displayTitle)
+            }
         }
     }
 
@@ -214,7 +252,7 @@ fun DownloadsScreen(
         }
     }
 
-    val visibleLibrary = remember(localLibrary, selectedFilter, librarySort, libraryQuery) {
+    val visibleLibrary = remember(localLibrary, selectedFilter, librarySort, libraryQuery, aiMetadata) {
         val byType = when (selectedFilter) {
             FilesFilter.VIDEO -> localLibrary.filter { !it.isAudio }
             FilesFilter.AUDIO -> localLibrary.filter { it.isAudio }
@@ -222,12 +260,16 @@ fun DownloadsScreen(
             FilesFilter.ALL -> localLibrary
         }
         val byQuery = if (libraryQuery.isBlank()) byType else byType.filter {
+            val arTitle = aiMetadata[it.uriString]?.arabicTitle.orEmpty()
             it.name.contains(libraryQuery.trim(), ignoreCase = true) ||
+                arTitle.contains(libraryQuery.trim(), ignoreCase = true) ||
                 it.folderLabel.contains(libraryQuery.trim(), ignoreCase = true)
         }
         when (librarySort) {
             LibrarySort.NEWEST -> byQuery.sortedByDescending { it.modifiedAt }
-            LibrarySort.NAME -> byQuery.sortedBy { it.name.lowercase() }
+            LibrarySort.NAME -> byQuery.sortedBy {
+                (aiMetadata[it.uriString]?.arabicTitle?.takeIf { t -> t.isNotBlank() } ?: it.name).lowercase()
+            }
             LibrarySort.SIZE -> byQuery.sortedByDescending { it.sizeBytes }
         }
     }
@@ -298,8 +340,60 @@ fun DownloadsScreen(
             }
         }
 
-        // Pause-all / resume-all controls (only when relevant)
-        if (hasActiveDownloads || hasPausedDownloads) {
+        // Clean Segmented Switcher: Library | Downloads (with live count)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                ScreenSection.entries.forEach { section ->
+                    val selected = activeSection == section
+                    val label = when (section) {
+                        ScreenSection.LIBRARY -> "المكتبة (${localLibrary.size})"
+                        ScreenSection.DOWNLOADS -> if (activeDownloadCount > 0) {
+                            "التحميلات ($activeDownloadCount نشط)"
+                        } else {
+                            "التحميلات (${tasks.size})"
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeSection = section
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) VeloGold else Color.Transparent,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) VeloGoldOn else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pause-all / resume-all controls (only when relevant in Downloads tab)
+        if (activeSection == ScreenSection.DOWNLOADS && (hasActiveDownloads || hasPausedDownloads)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -333,7 +427,7 @@ fun DownloadsScreen(
             }
         }
 
-        // Filter Chips
+        // Filter Chips (relevant to active section)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -341,7 +435,9 @@ fun DownloadsScreen(
                 .padding(horizontal = 16.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilesFilter.entries.forEach { filter ->
+            FilesFilter.entries.filter {
+                !(activeSection == ScreenSection.LIBRARY && it == FilesFilter.ACTIVE)
+            }.forEach { filter ->
                 FilterChip(
                     selected = selectedFilter == filter,
                     onClick = { selectedFilter = filter },
@@ -350,7 +446,8 @@ fun DownloadsScreen(
             }
         }
 
-        // Local files access: play from the phone / link a folder
+        // Local files access (shown cleanly in Library tab)
+        if (activeSection == ScreenSection.LIBRARY) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -383,8 +480,11 @@ fun DownloadsScreen(
                 )
             }
         }
+        }
 
-        if (filteredTasks.isEmpty() && localLibrary.isEmpty()) {
+        val showEmpty = (activeSection == ScreenSection.DOWNLOADS && filteredTasks.isEmpty()) ||
+            (activeSection == ScreenSection.LIBRARY && localLibrary.isEmpty())
+        if (showEmpty) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -403,7 +503,7 @@ fun DownloadsScreen(
                         modifier = Modifier.size(62.dp)
                     )
                     Text(
-                        text = "لا توجد ملفات محمّلة بعد",
+                        text = if (activeSection == ScreenSection.DOWNLOADS) "لا توجد تحميلات في هذه القائمة" else "لا توجد ملفات في المكتبة بعد",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -426,7 +526,7 @@ fun DownloadsScreen(
         } else {
             LazyVerticalGrid(
                 // Adaptive grid: 2 large cards on phones, more columns on tablets/landscape/foldables.
-                columns = if (libraryViewMode == LibraryViewMode.GRID) {
+                columns = if (activeSection == ScreenSection.LIBRARY && libraryViewMode == LibraryViewMode.GRID) {
                     GridCells.Adaptive(158.dp)
                 } else {
                     GridCells.Fixed(1)
@@ -438,32 +538,45 @@ fun DownloadsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                gridItems(
-                    filteredTasks,
-                    key = { it.id },
-                    span = { GridItemSpan(maxLineSpan) }
-                ) { task ->
-                    DownloadTaskCard(
-                        task = task,
-                        onCancel = { viewModel.cancelDownload(task.id) },
-                        onPause = { viewModel.pauseDownload(task.id) },
-                        onRetry = { viewModel.retryDownload(task) },
-                        onDelete = { viewModel.deleteTask(task.id, deleteFile = false) },
-                        onMoveToVault = { viewModel.moveTaskToVault(task) },
-                        onOpen = {
-                            if (task.mediaType == MediaType.AUDIO) {
-                                viewModel.playInMiniPlayer(task.outputUri, task.outputPath, task.title)
-                            } else {
-                                VideoPlayerActivity.launch(context, task.outputUri, task.outputPath, task.title)
-                            }
-                        },
-                        onShare = { shareMediaFile(context, task) { viewModel.showMessage(it) } },
-                        onInspectError = { inspectedErrorTask = task },
-                        isMissing = task.id in missingTaskIds
-                    )
+                if (activeSection == ScreenSection.DOWNLOADS) {
+                    val completedVideoQueue = filteredTasks
+                        .filter { it.status == DownloadStatus.COMPLETED && it.mediaType == MediaType.VIDEO }
+                        .mapNotNull { t ->
+                            val u = t.outputUri?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                            PlayerQueueItem(u, t.outputPath, aiMetadata[u]?.arabicTitle?.takeIf { it.isNotBlank() } ?: t.title)
+                        }
+                    gridItems(
+                        filteredTasks,
+                        key = { it.id },
+                        span = { GridItemSpan(maxLineSpan) }
+                    ) { task ->
+                        DownloadTaskCard(
+                            task = task,
+                            onCancel = { viewModel.cancelDownload(task.id) },
+                            onPause = { viewModel.pauseDownload(task.id) },
+                            onRetry = { viewModel.retryDownload(task) },
+                            onDelete = { viewModel.deleteTask(task.id, deleteFile = false) },
+                            onMoveToVault = { viewModel.moveTaskToVault(task) },
+                            onOpen = {
+                                if (task.mediaType == MediaType.AUDIO) {
+                                    viewModel.playInMiniPlayer(task.outputUri, task.outputPath, task.title)
+                                } else {
+                                    val qIdx = completedVideoQueue.indexOfFirst { it.uriString == task.outputUri }
+                                    if (completedVideoQueue.size > 1 && qIdx >= 0) {
+                                        VideoPlayerActivity.launchQueue(context, completedVideoQueue, qIdx)
+                                    } else {
+                                        VideoPlayerActivity.launch(context, task.outputUri, task.outputPath, task.title)
+                                    }
+                                }
+                            },
+                            onShare = { shareMediaFile(context, task) { viewModel.showMessage(it) } },
+                            onInspectError = { inspectedErrorTask = task },
+                            isMissing = task.id in missingTaskIds
+                        )
+                    }
                 }
 
-                if (localLibrary.isNotEmpty()) {
+                if (activeSection == ScreenSection.LIBRARY && localLibrary.isNotEmpty()) {
                     item(
                         key = "local-library-header",
                         span = { GridItemSpan(maxLineSpan) }
@@ -536,6 +649,15 @@ fun DownloadsScreen(
                                         label = { Text(sort.label) }
                                     )
                                 }
+                                AssistChip(
+                                    onClick = {
+                                        viewModel.translateBatchTitlesWithAi(
+                                            visibleLibrary.map { it.uriString to it.name }
+                                        )
+                                    },
+                                    enabled = !isAiBusy && visibleLibrary.isNotEmpty(),
+                                    label = { Text(if (isAiBusy) "جاري الترجمة…" else "✨ ترجمة العناوين") }
+                                )
                             }
                         }
                     }
@@ -571,10 +693,24 @@ fun DownloadsScreen(
                             }
                         }
                         gridItems(itemsInFolder, key = { "local-" + it.uriString }) { item ->
+                            val meta = aiMetadata[item.uriString]
+                            val watchFrac = playerPrefs.getFloat("prog_${item.uriString.hashCode()}", 0f)
                             if (libraryViewMode == LibraryViewMode.GRID) {
-                                LocalMediaGridCard(item = item, onPlay = { playLocalItem(item) }, onLongPress = { menuItem = item })
+                                LocalMediaGridCard(
+                                    item = item,
+                                    aiMeta = meta,
+                                    watchProgress = watchFrac,
+                                    onPlay = { playLocalItem(item, visibleLibrary) },
+                                    onLongPress = { menuItem = item }
+                                )
                             } else {
-                                LocalMediaCard(item = item, onPlay = { playLocalItem(item) }, onLongPress = { menuItem = item })
+                                LocalMediaCard(
+                                    item = item,
+                                    aiMeta = meta,
+                                    watchProgress = watchFrac,
+                                    onPlay = { playLocalItem(item, visibleLibrary) },
+                                    onLongPress = { menuItem = item }
+                                )
                             }
                         }
                     }
@@ -603,7 +739,17 @@ fun DownloadsScreen(
             title = { Text(item.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column {
-                    TextButton(onClick = { menuItem = null; playLocalItem(item) }) { Text("تشغيل") }
+                    TextButton(onClick = { menuItem = null; playLocalItem(item, visibleLibrary) }) { Text("تشغيل") }
+                    TextButton(onClick = {
+                        menuItem = null
+                        viewModel.translateTitleWithAi(item.uriString, item.name)
+                    }) { Text("✨ ترجمة العنوان للعربية", color = VeloGold) }
+                    if (!item.isAudio) {
+                        TextButton(onClick = {
+                            menuItem = null
+                            viewModel.translateSubtitleWithAi(item.uriString, item.uriString, null, item.name)
+                        }) { Text("✨ ترجمة SRT للعربية", color = VeloGold) }
+                    }
                     TextButton(onClick = { menuItem = null; shareLocalItem(context, item) { viewModel.showMessage(it) } }) { Text("مشاركة") }
                     TextButton(onClick = { menuItem = null; renameTarget = item }) { Text("إعادة تسمية") }
                     TextButton(onClick = { menuItem = null; deleteTarget = item }) {
@@ -1103,7 +1249,15 @@ private fun LocalThumbnail(item: LocalMediaItem, modifier: Modifier = Modifier) 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LocalMediaGridCard(item: LocalMediaItem, onPlay: () -> Unit, onLongPress: () -> Unit = {}) {
+private fun LocalMediaGridCard(
+    item: LocalMediaItem,
+    aiMeta: AiMediaMeta? = null,
+    watchProgress: Float = 0f,
+    onPlay: () -> Unit,
+    onLongPress: () -> Unit = {}
+) {
+    val arabicTitle = aiMeta?.arabicTitle?.takeIf { it.isNotBlank() }
+    val displayTitle = arabicTitle ?: item.name
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -1113,24 +1267,63 @@ private fun LocalMediaGridCard(item: LocalMediaItem, onPlay: () -> Unit, onLongP
             .combinedClickable(onClick = { onPlay() }, onLongClick = { onLongPress() })
     ) {
         Column {
-            LocalThumbnail(
-                item = item,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-            )
+            ) {
+                LocalThumbnail(item = item, modifier = Modifier.fillMaxSize())
+                if (!aiMeta?.subtitleBadge.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                    ) {
+                        Text(
+                            text = aiMeta?.subtitleBadge.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VeloGold,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (watchProgress in 0.02f..0.96f) {
+                    LinearProgressIndicator(
+                        progress = { watchProgress.coerceIn(0f, 1f) },
+                        color = VeloGold,
+                        trackColor = Color.Black.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .align(Alignment.BottomCenter)
+                    )
+                }
+            }
             Column(
                 modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = item.name,
+                    text = if (arabicTitle != null) "✨ $displayTitle" else displayTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (arabicTitle != null) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     text = listOf(
                         if (item.sizeBytes > 0L) formatBytes(item.sizeBytes) else "",
@@ -1148,7 +1341,15 @@ private fun LocalMediaGridCard(item: LocalMediaItem, onPlay: () -> Unit, onLongP
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LocalMediaCard(item: LocalMediaItem, onPlay: () -> Unit, onLongPress: () -> Unit = {}) {
+private fun LocalMediaCard(
+    item: LocalMediaItem,
+    aiMeta: AiMediaMeta? = null,
+    watchProgress: Float = 0f,
+    onPlay: () -> Unit,
+    onLongPress: () -> Unit = {}
+) {
+    val arabicTitle = aiMeta?.arabicTitle?.takeIf { it.isNotBlank() }
+    val displayTitle = arabicTitle ?: item.name
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -1162,23 +1363,61 @@ private fun LocalMediaCard(item: LocalMediaItem, onPlay: () -> Unit, onLongPress
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LocalThumbnail(
-                item = item,
+            Box(
                 modifier = Modifier
                     .size(width = 118.dp, height = 66.dp)
                     .clip(RoundedCornerShape(12.dp))
-            )
+            ) {
+                LocalThumbnail(item = item, modifier = Modifier.fillMaxSize())
+                if (!aiMeta?.subtitleBadge.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(5.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                    ) {
+                        Text(
+                            text = aiMeta?.subtitleBadge.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VeloGold,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+                if (watchProgress in 0.02f..0.96f) {
+                    LinearProgressIndicator(
+                        progress = { watchProgress.coerceIn(0f, 1f) },
+                        color = VeloGold,
+                        trackColor = Color.Black.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .align(Alignment.BottomCenter)
+                    )
+                }
+            }
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = item.name,
+                    text = if (arabicTitle != null) "✨ $displayTitle" else displayTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (arabicTitle != null) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     text = listOf(
                         if (item.sizeBytes > 0L) formatBytes(item.sizeBytes) else "",

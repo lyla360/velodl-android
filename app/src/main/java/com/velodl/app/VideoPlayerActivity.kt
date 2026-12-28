@@ -74,8 +74,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -84,6 +86,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -100,11 +103,16 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.velodl.app.data.AppSettings
+import com.velodl.app.player.PlayerQueueItem
+import com.velodl.app.player.PlayerQueueLogic
+import com.velodl.app.player.SeekAccumulator
 import com.velodl.app.ui.components.AppIcons
 import com.velodl.app.ui.components.formatDuration
 import com.velodl.app.ui.player.AudioTracksSheet
 import com.velodl.app.ui.player.PlayerResizePreset
 import com.velodl.app.ui.player.ProToolsSheet
+import com.velodl.app.ui.player.QueueSheet
 import com.velodl.app.ui.player.SpeedSheet
 import com.velodl.app.ui.player.SubtitleAppearance
 import com.velodl.app.ui.player.SubtitleBackground
@@ -117,6 +125,8 @@ import com.velodl.app.ui.theme.VeloDLTheme
 import com.velodl.app.ui.theme.VeloGold
 import com.velodl.app.ui.theme.VeloGoldOn
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -131,8 +141,22 @@ class VideoPlayerActivity : ComponentActivity() {
     private var audioManager: AudioManager? = null
 
     private var currentMediaUri: Uri? = null
+    private var currentMediaPath: String? = null
     private var currentMediaKey: String = ""
     private var currentExternalSubs = mutableListOf<MediaItem.SubtitleConfiguration>()
+
+    private var queueItems: List<PlayerQueueItem> = emptyList()
+    private var currentQueueIndex by mutableIntStateOf(0)
+    private var currentTitleState by mutableStateOf("مشغّل VeloDL")
+    private var autoPlayNextState by mutableStateOf(true)
+    private var autoAdvanceSecondsState by mutableIntStateOf(5)
+    private var seekStepSecondsState by mutableIntStateOf(10)
+    private var rememberSpeedState by mutableStateOf(false)
+    private var savedSpeedState by mutableFloatStateOf(1f)
+    private var mediaEndedSignal by mutableIntStateOf(0)
+    private var isTranslatingSubState by mutableStateOf(false)
+    private var translateSubStatusState by mutableStateOf("")
+    private var appSettingsSnapshot by mutableStateOf(AppSettings())
 
     private var inPipMode by mutableStateOf(false)
     private var isLandscape by mutableStateOf(false)
@@ -176,7 +200,33 @@ class VideoPlayerActivity : ComponentActivity() {
         val filePath = intent.getStringExtra(EXTRA_FILE_PATH)
         val title = intent.getStringExtra(EXTRA_TITLE) ?: "مشغّل VeloDL"
 
+        // Load queue extras if launched from a folder/library/downloads list
+        val qUris = intent.getStringArrayListExtra(EXTRA_QUEUE_URIS)
+        val qPaths = intent.getStringArrayListExtra(EXTRA_QUEUE_PATHS)
+        val qTitles = intent.getStringArrayListExtra(EXTRA_QUEUE_TITLES)
+        val qIndex = intent.getIntExtra(EXTRA_QUEUE_INDEX, 0)
+        if (!qUris.isNullOrEmpty() && qTitles != null && qTitles.size == qUris.size) {
+            queueItems = qUris.mapIndexed { i, u ->
+                PlayerQueueItem(
+                    uriString = u,
+                    filePath = qPaths?.getOrNull(i)?.takeIf { it.isNotBlank() },
+                    title = qTitles[i]
+                )
+            }
+            currentQueueIndex = qIndex.coerceIn(0, queueItems.lastIndex)
+        } else {
+            val fallbackUri = uriStr?.takeIf { it.isNotBlank() }
+                ?: filePath?.takeIf { it.isNotBlank() }?.let { Uri.fromFile(File(it)).toString() }
+                ?: ""
+            if (fallbackUri.isNotBlank()) {
+                queueItems = listOf(PlayerQueueItem(fallbackUri, filePath, title))
+            }
+            currentQueueIndex = 0
+        }
+
+        val initialItem = queueItems.getOrNull(currentQueueIndex)
         val mediaUri: Uri? = when {
+            initialItem != null && initialItem.uriString.isNotBlank() -> Uri.parse(initialItem.uriString)
             !uriStr.isNullOrBlank() -> Uri.parse(uriStr)
             !filePath.isNullOrBlank() && File(filePath).exists() -> Uri.fromFile(File(filePath))
             else -> null
@@ -187,13 +237,32 @@ class VideoPlayerActivity : ComponentActivity() {
             return
         }
 
+        val initialPath = initialItem?.filePath ?: filePath
         currentMediaUri = mediaUri
-        currentMediaKey = uriStr?.takeIf { it.isNotBlank() } ?: filePath.orEmpty()
+        currentMediaPath = initialPath
+        currentMediaKey = initialItem?.uriString?.takeIf { it.isNotBlank() }
+            ?: uriStr?.takeIf { it.isNotBlank() }
+            ?: initialPath.orEmpty()
+        currentTitleState = resolveDisplayTitle(currentMediaKey, initialItem?.title ?: title)
 
-        // Auto-discover sidecar subtitle files (.srt / .vtt / .ass) sitting beside file:// videos
-        if (!filePath.isNullOrBlank()) {
-            discoverSidecarSubtitles(filePath)
+        // Load latest settings asynchronously without blocking first frame
+        val app = application as VeloDLApp
+        lifecycleScope.launch {
+            val s = runCatching { app.settingsRepository.settingsFlow.first() }.getOrNull() ?: return@launch
+            appSettingsSnapshot = s
+            autoPlayNextState = s.autoPlayNext
+            autoAdvanceSecondsState = s.autoAdvanceSeconds
+            seekStepSecondsState = s.seekStepSeconds
+            rememberSpeedState = s.rememberPlaybackSpeed
+            if (s.rememberPlaybackSpeed) {
+                val sp = prefs.getFloat("last_playback_speed", 1f).coerceIn(0.25f, 3f)
+                savedSpeedState = sp
+                exoPlayer?.playbackParameters = PlaybackParameters(sp)
+            }
         }
+
+        // Auto-discover sidecar subtitle files + any AI-translated Arabic .srt
+        discoverSubtitlesForCurrent(initialPath, currentMediaKey)
 
         val selector = DefaultTrackSelector(this).apply {
             parameters = buildUponParameters()
@@ -249,6 +318,13 @@ class VideoPlayerActivity : ComponentActivity() {
                 setupLoudnessEnhancer(audioSessionId)
                 applyVolumeBoost(volumePercentState)
             }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    savePlaybackPosition(forceCompleted = true)
+                    mediaEndedSignal += 1
+                }
+            }
         })
 
         setupLoudnessEnhancer(player.audioSessionId)
@@ -257,7 +333,14 @@ class VideoPlayerActivity : ComponentActivity() {
             VeloDLTheme {
                 ProVideoPlayerScreen(
                     player = player,
-                    title = title,
+                    title = currentTitleState,
+                    queueTitles = queueItems.map { resolveDisplayTitle(it.uriString, it.title) },
+                    currentQueueIndex = currentQueueIndex,
+                    autoPlayNext = autoPlayNextState,
+                    autoAdvanceSeconds = autoAdvanceSecondsState,
+                    seekStepSeconds = seekStepSecondsState,
+                    mediaEndedSignal = mediaEndedSignal,
+                    initialSpeed = savedSpeedState,
                     inPipMode = inPipMode,
                     subtitleTracks = subtitleTracksState,
                     audioTracks = audioTracksState,
@@ -268,7 +351,23 @@ class VideoPlayerActivity : ComponentActivity() {
                     brightness = brightnessPercentState,
                     resizePreset = resizePresetState,
                     videoInfoSummary = videoInfoState,
+                    isTranslatingSubtitle = isTranslatingSubState,
+                    translateStatusText = translateSubStatusState,
                     onBack = { finish() },
+                    onSelectQueueIndex = { idx -> playQueueItemAt(idx) },
+                    onToggleAutoPlayNext = {
+                        autoPlayNextState = !autoPlayNextState
+                        lifecycleScope.launch {
+                            (application as VeloDLApp).settingsRepository.updateAutoPlayNext(autoPlayNextState)
+                        }
+                    },
+                    onSpeedChanged = { sp ->
+                        savedSpeedState = sp
+                        if (rememberSpeedState) {
+                            prefs.edit().putFloat("last_playback_speed", sp).apply()
+                        }
+                    },
+                    onTranslateSubtitleAi = { triggerAiSubtitleTranslation() },
                     onToggleRotate = { toggleOrientation() },
                     onEnterPip = { enterPipIfSupported() },
                     onPickExternalSubtitle = {
@@ -343,6 +442,122 @@ class VideoPlayerActivity : ComponentActivity() {
             .setUri(uri)
             .setSubtitleConfigurations(subs)
             .build()
+    }
+
+    private fun resolveDisplayTitle(key: String, fallback: String): String {
+        val aiTitle = (application as VeloDLApp).aiMetadataStore.getArabicTitle(key)
+        return aiTitle?.takeIf { it.isNotBlank() } ?: fallback
+    }
+
+    private fun discoverSubtitlesForCurrent(videoFilePath: String?, mediaKey: String) {
+        currentExternalSubs.clear()
+        externalSubNameState = null
+        // 1. Prefer AI-translated Arabic .srt if stored for this video
+        val aiSub = (application as VeloDLApp).aiMetadataStore.getAiSubtitleFile(mediaKey)
+        if (aiSub != null) {
+            currentExternalSubs.add(
+                MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(aiSub))
+                    .setMimeType(MimeTypes.APPLICATION_SUBRIP)
+                    .setLanguage("ar")
+                    .setLabel("العربية (AI)")
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build()
+            )
+            externalSubNameState = "العربية (AI)"
+        }
+        // 2. Also discover sibling sidecar subtitles beside file:// videos
+        if (!videoFilePath.isNullOrBlank()) {
+            discoverSidecarSubtitles(videoFilePath)
+        }
+    }
+
+    private fun playQueueItemAt(index: Int) {
+        val item = queueItems.getOrNull(index) ?: return
+        val player = exoPlayer ?: return
+        savePlaybackPosition()
+
+        val uri = when {
+            item.uriString.isNotBlank() -> Uri.parse(item.uriString)
+            !item.filePath.isNullOrBlank() && File(item.filePath).exists() -> Uri.fromFile(File(item.filePath))
+            else -> return
+        }
+
+        currentQueueIndex = index
+        currentMediaUri = uri
+        currentMediaPath = item.filePath
+        currentMediaKey = item.uriString.ifBlank { item.filePath.orEmpty() }
+        currentTitleState = resolveDisplayTitle(currentMediaKey, item.title)
+        subtitlesDisabledState = false
+        discoverSubtitlesForCurrent(item.filePath, currentMediaKey)
+
+        val savedPos = prefs.getLong(positionKey(currentMediaKey), 0L).coerceAtLeast(0L)
+        player.setMediaItem(buildMediaItem(uri, currentExternalSubs), savedPos)
+        player.prepare()
+        if (rememberSpeedState) {
+            player.playbackParameters = PlaybackParameters(savedSpeedState)
+        }
+        player.playWhenReady = true
+    }
+
+    private fun triggerAiSubtitleTranslation() {
+        if (isTranslatingSubState) return
+        val app = application as VeloDLApp
+        if (!app.aiKeyStore.hasAnyKey()) {
+            Toast.makeText(this, "أضف مفتاح Gemini أو Groq من الإعدادات ← الذكاء الاصطناعي", Toast.LENGTH_LONG).show()
+            return
+        }
+        val mediaKey = currentMediaKey
+        val mediaUri = currentMediaUri
+        val filePath = currentMediaPath
+        val title = currentTitleState
+
+        isTranslatingSubState = true
+        translateSubStatusState = "جاري البحث عن الترجمة…"
+        lifecycleScope.launch {
+            val freshSettings = runCatching { app.settingsRepository.settingsFlow.first() }.getOrDefault(appSettingsSnapshot)
+            val result = app.aiMediaService.autoFindAndTranslateSubtitle(
+                mediaKey = mediaKey,
+                videoUri = mediaUri,
+                filePath = filePath,
+                originalTitle = title,
+                settings = freshSettings,
+                onProgress = { msg -> translateSubStatusState = msg }
+            )
+            isTranslatingSubState = false
+            translateSubStatusState = ""
+            result.fold(
+                onSuccess = { outFile ->
+                    val uri = Uri.fromFile(outFile)
+                    val player = exoPlayer ?: return@fold
+                    val curUri = currentMediaUri ?: return@fold
+                    val config = MediaItem.SubtitleConfiguration.Builder(uri)
+                        .setMimeType(MimeTypes.APPLICATION_SUBRIP)
+                        .setLabel("العربية (AI)")
+                        .setLanguage("ar")
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                        .build()
+                    currentExternalSubs.removeAll { it.label == "العربية (AI)" }
+                    currentExternalSubs.add(0, config)
+                    externalSubNameState = "العربية (AI)"
+                    subtitlesDisabledState = false
+                    val pos = player.currentPosition
+                    val wasPlaying = player.isPlaying
+                    player.setMediaItem(buildMediaItem(curUri, currentExternalSubs), pos)
+                    player.prepare()
+                    player.playWhenReady = wasPlaying
+                    trackSelector?.let { sel ->
+                        sel.parameters = sel.buildUponParameters()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setPreferredTextLanguages("ar", "ara")
+                            .build()
+                    }
+                    Toast.makeText(this@VideoPlayerActivity, "تمت ترجمة ملف الترجمة للعربية بنجاح ✨", Toast.LENGTH_SHORT).show()
+                },
+                onFailure = { err ->
+                    Toast.makeText(this@VideoPlayerActivity, err.message ?: "تعذرت ترجمة الترجمة", Toast.LENGTH_LONG).show()
+                }
+            )
+        }
     }
 
     private fun discoverSidecarSubtitles(videoFilePath: String) {
@@ -564,15 +779,21 @@ class VideoPlayerActivity : ComponentActivity() {
     }
 
     private fun positionKey(key: String): String = "pos_${key.hashCode()}"
+    private fun progressFractionKey(key: String): String = "prog_${key.hashCode()}"
 
-    private fun savePlaybackPosition() {
+    private fun savePlaybackPosition(forceCompleted: Boolean = false) {
         val player = exoPlayer ?: return
         if (currentMediaKey.isBlank()) return
         val dur = player.duration
         val pos = player.currentPosition
         if (dur > 5_000L) {
-            val saved = if (pos >= (dur * 0.95f).toLong()) 0L else pos.coerceAtLeast(0L)
-            prefs.edit().putLong(positionKey(currentMediaKey), saved).apply()
+            val completed = forceCompleted || pos >= (dur * 0.95f).toLong()
+            val saved = if (completed) 0L else pos.coerceAtLeast(0L)
+            val fraction = if (completed) 1f else (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            prefs.edit()
+                .putLong(positionKey(currentMediaKey), saved)
+                .putFloat(progressFractionKey(currentMediaKey), fraction)
+                .apply()
         }
     }
 
@@ -642,12 +863,32 @@ class VideoPlayerActivity : ComponentActivity() {
         private const val EXTRA_MEDIA_URI = "extra_media_uri"
         private const val EXTRA_FILE_PATH = "extra_file_path"
         private const val EXTRA_TITLE = "extra_title"
+        private const val EXTRA_QUEUE_URIS = "extra_queue_uris"
+        private const val EXTRA_QUEUE_PATHS = "extra_queue_paths"
+        private const val EXTRA_QUEUE_TITLES = "extra_queue_titles"
+        private const val EXTRA_QUEUE_INDEX = "extra_queue_index"
 
         fun launch(context: Context, uriString: String?, filePath: String?, title: String) {
             val intent = Intent(context, VideoPlayerActivity::class.java).apply {
                 putExtra(EXTRA_MEDIA_URI, uriString)
                 putExtra(EXTRA_FILE_PATH, filePath)
                 putExtra(EXTRA_TITLE, title)
+            }
+            context.startActivity(intent)
+        }
+
+        fun launchQueue(context: Context, items: List<PlayerQueueItem>, startIndex: Int) {
+            if (items.isEmpty()) return
+            val idx = startIndex.coerceIn(0, items.lastIndex)
+            val current = items[idx]
+            val intent = Intent(context, VideoPlayerActivity::class.java).apply {
+                putExtra(EXTRA_MEDIA_URI, current.uriString)
+                putExtra(EXTRA_FILE_PATH, current.filePath)
+                putExtra(EXTRA_TITLE, current.title)
+                putStringArrayListExtra(EXTRA_QUEUE_URIS, ArrayList(items.map { it.uriString }))
+                putStringArrayListExtra(EXTRA_QUEUE_PATHS, ArrayList(items.map { it.filePath.orEmpty() }))
+                putStringArrayListExtra(EXTRA_QUEUE_TITLES, ArrayList(items.map { it.title }))
+                putExtra(EXTRA_QUEUE_INDEX, idx)
             }
             context.startActivity(intent)
         }
@@ -659,6 +900,13 @@ class VideoPlayerActivity : ComponentActivity() {
 private fun ProVideoPlayerScreen(
     player: ExoPlayer,
     title: String,
+    queueTitles: List<String>,
+    currentQueueIndex: Int,
+    autoPlayNext: Boolean,
+    autoAdvanceSeconds: Int,
+    seekStepSeconds: Int,
+    mediaEndedSignal: Int,
+    initialSpeed: Float,
     inPipMode: Boolean,
     subtitleTracks: List<TrackOption>,
     audioTracks: List<TrackOption>,
@@ -669,7 +917,13 @@ private fun ProVideoPlayerScreen(
     brightness: Float,
     resizePreset: PlayerResizePreset,
     videoInfoSummary: String,
+    isTranslatingSubtitle: Boolean,
+    translateStatusText: String,
     onBack: () -> Unit,
+    onSelectQueueIndex: (Int) -> Unit,
+    onToggleAutoPlayNext: () -> Unit,
+    onSpeedChanged: (Float) -> Unit,
+    onTranslateSubtitleAi: () -> Unit,
     onToggleRotate: () -> Unit,
     onEnterPip: () -> Unit,
     onPickExternalSubtitle: () -> Unit,
@@ -686,10 +940,11 @@ private fun ProVideoPlayerScreen(
     var isPlaying by remember { mutableStateOf(player.isPlaying) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(1L) }
-    var speed by remember { mutableFloatStateOf(1f) }
+    var speed by remember(initialSpeed) { mutableFloatStateOf(initialSpeed) }
     var isTurboHolding by remember { mutableStateOf(false) }
     var speedBeforeTurbo by remember { mutableFloatStateOf(1f) }
     var repeatOne by remember { mutableStateOf(false) }
+    var upNextCountdownSec by remember { mutableStateOf<Int?>(null) }
 
     // A-B Loop
     var loopStartMs by remember { mutableStateOf<Long?>(null) }
@@ -704,12 +959,17 @@ private fun ProVideoPlayerScreen(
     var showAudioSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showToolsSheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
 
     // Gesture HUD state
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var hudLabel by remember { mutableStateOf<String?>(null) }
     var hudFraction by remember { mutableStateOf<Float?>(null) }
     var doubleTapHint by remember { mutableStateOf<String?>(null) }
+    var seekRippleSide by remember { mutableIntStateOf(0) } // -1 left, +1 right, 0 hidden
+    var seekRippleSeq by remember { mutableIntStateOf(0) }
+    val seekAccumulator = remember(seekStepSeconds) { SeekAccumulator(seekStepSeconds, windowMs = 800L) }
+    val haptic = LocalHapticFeedback.current
     var currentCueText by remember { mutableStateOf("") }
     var dragMode by remember { mutableStateOf("") } // "brightness" | "volume" | "seek"
     var dragStartValue by remember { mutableFloatStateOf(0f) }
@@ -721,6 +981,28 @@ private fun ProVideoPlayerScreen(
     val volumeNow by rememberUpdatedState(volumePercent)
     val durationNow by rememberUpdatedState(durationMs)
     val lockedNow by rememberUpdatedState(isLocked)
+    val seekStepNow by rememberUpdatedState(seekStepSeconds)
+
+    val nextIdx = PlayerQueueLogic.nextIndex(currentQueueIndex, queueTitles.size)
+    val prevIdx = PlayerQueueLogic.prevIndex(currentQueueIndex, queueTitles.size)
+
+    // Auto-advance countdown when the current episode finishes
+    LaunchedEffect(mediaEndedSignal, autoPlayNext, repeatOne, nextIdx) {
+        if (mediaEndedSignal > 0 && autoPlayNext && !repeatOne && nextIdx != null) {
+            var remaining = autoAdvanceSeconds.coerceIn(2, 15)
+            upNextCountdownSec = remaining
+            while (remaining > 0) {
+                delay(1_000L)
+                remaining -= 1
+                if (upNextCountdownSec == null) return@LaunchedEffect
+                upNextCountdownSec = remaining
+            }
+            if (upNextCountdownSec != null) {
+                upNextCountdownSec = null
+                onSelectQueueIndex(nextIdx)
+            }
+        }
+    }
 
     LaunchedEffect(player, loopStartMs, loopEndMs, sleepEndWallMs) {
         val listener = object : Player.Listener {
@@ -778,19 +1060,32 @@ private fun ProVideoPlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, isPlaying, showSubtitlesSheet, showAudioSheet, showSpeedSheet, showToolsSheet) {
-        val anySheetOpen = showSubtitlesSheet || showAudioSheet || showSpeedSheet || showToolsSheet
+    LaunchedEffect(showControls, isPlaying, showSubtitlesSheet, showAudioSheet, showSpeedSheet, showToolsSheet, showQueueSheet) {
+        val anySheetOpen = showSubtitlesSheet || showAudioSheet || showSpeedSheet || showToolsSheet || showQueueSheet
         if (showControls && isPlaying && !anySheetOpen) {
             delay(3500L)
             showControls = false
         }
     }
 
-    LaunchedEffect(doubleTapHint) {
-        if (doubleTapHint != null) {
-            delay(650L)
+    LaunchedEffect(seekRippleSeq) {
+        if (seekRippleSeq > 0) {
+            delay(820L)
             doubleTapHint = null
+            seekRippleSide = 0
+            seekAccumulator.reset()
         }
+    }
+
+    fun performStackedSeek(direction: Int) {
+        val total = seekAccumulator.registerTap(direction, System.currentTimeMillis())
+        val stepMs = seekStepNow * 1000L
+        val target = (player.currentPosition + direction * stepMs).coerceIn(0L, durationNow.coerceAtLeast(1L))
+        player.seekTo(target)
+        doubleTapHint = if (total < 0) "« ${total} ث" else "+${total} ث »"
+        seekRippleSide = if (direction < 0) -1 else 1
+        seekRippleSeq += 1
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
     Box(
@@ -800,19 +1095,18 @@ private fun ProVideoPlayerScreen(
             .onSizeChanged { containerSize = it }
             .pointerInput(Unit) {
                 detectTapGestures(
-                    onTap = {
-                        showControls = !showControls
+                    onTap = { offset ->
+                        val side = if (offset.x < containerSize.width / 2f) -1 else 1
+                        if (!lockedNow && seekAccumulator.isActive(System.currentTimeMillis()) && side == seekAccumulator.direction) {
+                            performStackedSeek(side)
+                        } else {
+                            showControls = !showControls
+                        }
                     },
                     onDoubleTap = { offset ->
                         if (lockedNow) return@detectTapGestures
-                        val half = containerSize.width / 2f
-                        if (offset.x < half) {
-                            player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
-                            doubleTapHint = "« -10 ث"
-                        } else {
-                            player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durationNow))
-                            doubleTapHint = "+10 ث »"
-                        }
+                        val side = if (offset.x < containerSize.width / 2f) -1 else 1
+                        performStackedSeek(side)
                     },
                     onLongPress = {
                         if (lockedNow) return@detectTapGestures
@@ -834,9 +1128,9 @@ private fun ProVideoPlayerScreen(
                 )
             }
             .pointerInput(Unit) {
-                if (lockedNow) return@pointerInput
                 detectDragGestures(
                     onDragStart = { startOffset ->
+                        if (lockedNow) return@detectDragGestures
                         dragMode = ""
                         dragStartValue = 0f
                         seekPreviewTargetMs = player.currentPosition
@@ -860,6 +1154,7 @@ private fun ProVideoPlayerScreen(
                         hudFraction = null
                     },
                     onDrag = { change, dragAmount ->
+                        if (lockedNow) return@detectDragGestures
                         change.consume()
                         val w = containerSize.width.coerceAtLeast(1).toFloat()
                         val h = containerSize.height.coerceAtLeast(1).toFloat()
@@ -1018,25 +1313,114 @@ private fun ProVideoPlayerScreen(
             }
         }
 
-        // Double-tap Seek Hint
+        // YouTube-style directional Stacked Double-Tap Seek overlay (left/right arc)
         AnimatedVisibility(
-            visible = doubleTapHint != null,
+            visible = doubleTapHint != null && seekRippleSide != 0,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.Center)
+            modifier = Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(0.46f)
+                .align(if (seekRippleSide < 0) Alignment.CenterStart else Alignment.CenterEnd)
         ) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = Color.Black.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.6f))
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Color.Black.copy(alpha = 0.36f),
+                        shape = if (seekRippleSide < 0) {
+                            RoundedCornerShape(topEnd = 180.dp, bottomEnd = 180.dp)
+                        } else {
+                            RoundedCornerShape(topStart = 180.dp, bottomStart = 180.dp)
+                        }
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = doubleTapHint.orEmpty(),
-                    color = VeloGold,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = if (seekRippleSide < 0) "◄◄" else "►►",
+                        color = VeloGold,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = doubleTapHint.orEmpty(),
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+        }
+
+        // Up-Next Auto-Advance Countdown Overlay
+        val countdown = upNextCountdownSec
+        if (countdown != null && nextIdx != null && !inPipMode) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xE6141418),
+                border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 20.dp)
+                    .fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "الحلقة التالية خلال $countdown ث",
+                        color = VeloGold,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = queueTitles.getOrNull(nextIdx).orEmpty(),
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Surface(
+                            onClick = {
+                                upNextCountdownSec = null
+                                onSelectQueueIndex(nextIdx)
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = VeloGold,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("تشغيل الآن", color = VeloGoldOn, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Surface(
+                            onClick = { upNextCountdownSec = null },
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color.White.copy(alpha = 0.14f),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("إلغاء", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1149,26 +1533,41 @@ private fun ProVideoPlayerScreen(
                     }
                 }
 
-                // Center Play / Rewind / Forward Controls
+                // Center Prev / Rewind / Play / Forward / Next Controls
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(28.dp)
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
+                    if (queueTitles.size > 1) {
+                        Surface(
+                            onClick = { if (prevIdx != null) { upNextCountdownSec = null; onSelectQueueIndex(prevIdx) } },
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = if (prevIdx != null) 0.45f else 0.18f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = if (prevIdx != null) 0.25f else 0.08f)),
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("◄|", color = Color.White.copy(alpha = if (prevIdx != null) 1f else 0.35f), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
                     Surface(
-                        onClick = { player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L)) },
+                        onClick = { performStackedSeek(-1) },
                         shape = CircleShape,
                         color = Color.Black.copy(alpha = 0.45f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                        modifier = Modifier.size(52.dp)
+                        modifier = Modifier.size(50.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text("-10", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                            Text("-${seekStepSeconds}", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
                         }
                     }
 
                     Surface(
                         onClick = {
+                            upNextCountdownSec = null
                             if (player.isPlaying) player.pause() else player.play()
                         },
                         shape = CircleShape,
@@ -1187,14 +1586,28 @@ private fun ProVideoPlayerScreen(
                     }
 
                     Surface(
-                        onClick = { player.seekTo((player.currentPosition + 10_000L).coerceAtMost(durationNow)) },
+                        onClick = { performStackedSeek(1) },
                         shape = CircleShape,
                         color = Color.Black.copy(alpha = 0.45f),
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                        modifier = Modifier.size(52.dp)
+                        modifier = Modifier.size(50.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
-                            Text("+10", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                            Text("+${seekStepSeconds}", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
+                    if (queueTitles.size > 1) {
+                        Surface(
+                            onClick = { if (nextIdx != null) { upNextCountdownSec = null; onSelectQueueIndex(nextIdx) } },
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = if (nextIdx != null) 0.45f else 0.18f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = if (nextIdx != null) 0.25f else 0.08f)),
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("|►", color = Color.White.copy(alpha = if (nextIdx != null) 1f else 0.35f), fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -1255,6 +1668,13 @@ private fun ProVideoPlayerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (queueTitles.size > 1) {
+                            PlayerPill(
+                                label = "الحلقات (${currentQueueIndex + 1}/${queueTitles.size})",
+                                highlighted = autoPlayNext,
+                                onClick = { showQueueSheet = true }
+                            )
+                        }
                         PlayerPill(
                             label = if (speed == 1f) "السرعة 1x" else "${speed}x",
                             highlighted = speed != 1f,
@@ -1299,7 +1719,10 @@ private fun ProVideoPlayerScreen(
             onSelectTrack = onSelectSubtitleTrack,
             onPickExternalFile = onPickExternalSubtitle,
             onChangeAppearance = onChangeSubtitleAppearance,
-            onDismiss = { showSubtitlesSheet = false }
+            onDismiss = { showSubtitlesSheet = false },
+            onTranslateSubtitleAi = onTranslateSubtitleAi,
+            isTranslatingSubtitle = isTranslatingSubtitle,
+            translateStatusText = translateStatusText
         )
     }
 
@@ -1319,8 +1742,23 @@ private fun ProVideoPlayerScreen(
             onSelectSpeed = { sp ->
                 speed = sp
                 player.playbackParameters = PlaybackParameters(sp)
+                onSpeedChanged(sp)
             },
             onDismiss = { showSpeedSheet = false }
+        )
+    }
+
+    if (showQueueSheet) {
+        QueueSheet(
+            titles = queueTitles,
+            currentIndex = currentQueueIndex,
+            autoPlayNext = autoPlayNext,
+            onToggleAutoPlayNext = onToggleAutoPlayNext,
+            onSelectIndex = { idx ->
+                upNextCountdownSec = null
+                onSelectQueueIndex(idx)
+            },
+            onDismiss = { showQueueSheet = false }
         )
     }
 
@@ -1364,7 +1802,9 @@ private fun ProVideoPlayerScreen(
                     sleepRemainingMinutes = mins
                 }
             },
-            onDismiss = { showToolsSheet = false }
+            onDismiss = { showToolsSheet = false },
+            autoPlayNext = autoPlayNext,
+            onToggleAutoPlayNext = onToggleAutoPlayNext
         )
     }
 }

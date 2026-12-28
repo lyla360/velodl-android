@@ -236,5 +236,17 @@ data class AppSettings(
     val customPwaApps: List<PwaApp> = emptyList(),
     /** Download speed cap in KB/s (0 = unlimited). */
     val speedLimitKBps: Int = 0,
-    val onboardingSeen: Boolean = false
+    val onboardingSeen: Boolean = false,
+    // Video player preferences
+    val autoPlayNext: Boolean = true,
+    val autoAdvanceSeconds: Int = 5,
+    val seekStepSeconds: Int = 10,
+    val rememberPlaybackSpeed: Boolean = false,
+    // AI (Gemini & Groq) preferences — API keys are stored encrypted separately in AiKeyStore
+    val aiProviderMode: String = "AUTO",
+    val geminiModel: String = "gemini-2.5-flash",
+    val groqModel: String = "llama-3.3-70b-versatile",
+    val aiAutoTranslateTitles: Boolean = false,
+    val aiAutoTranslateSrt: Boolean = false,
+    val aiWifiOnly: Boolean = true
 )

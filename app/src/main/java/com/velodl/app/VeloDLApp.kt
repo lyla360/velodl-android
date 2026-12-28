@@ -4,6 +4,10 @@ import android.app.Application
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import com.velodl.app.ai.AiClient
+import com.velodl.app.ai.AiKeyStore
+import com.velodl.app.ai.AiMediaService
+import com.velodl.app.ai.AiMetadataStore
 import com.velodl.app.data.HistoryRepository
 import com.velodl.app.data.SettingsRepository
 import com.velodl.app.engine.AudioPlayerController
@@ -42,6 +46,18 @@ class VeloDLApp : Application() {
     lateinit var audioPlayer: AudioPlayerController
         private set
 
+    lateinit var aiKeyStore: AiKeyStore
+        private set
+
+    lateinit var aiMetadataStore: AiMetadataStore
+        private set
+
+    lateinit var aiClient: AiClient
+        private set
+
+    lateinit var aiMediaService: AiMediaService
+        private set
+
     override fun onCreate() {
         super.onCreate()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && getProcessName().endsWith(":crash")) {
@@ -59,6 +75,26 @@ class VeloDLApp : Application() {
             settingsRepository = settingsRepository
         )
         audioPlayer = AudioPlayerController(this)
+
+        aiKeyStore = AiKeyStore(this)
+        aiMetadataStore = AiMetadataStore(this)
+        aiClient = AiClient(
+            keyStore = aiKeyStore,
+            onUsage = { reqs, tokens -> aiMetadataStore.recordUsage(reqs, tokens) }
+        )
+        aiMediaService = AiMediaService(
+            context = this,
+            keyStore = aiKeyStore,
+            client = aiClient,
+            metadataStore = aiMetadataStore
+        )
+
+        downloadManager.onMediaCompleted = { mediaKey, title, uri, filePath ->
+            appScope.launch {
+                val fresh = runCatching { settingsRepository.settingsFlow.first() }.getOrNull() ?: return@launch
+                aiMediaService.onDownloadCompleted(mediaKey, title, uri, filePath, fresh)
+            }
+        }
 
         appScope.launch {
             ytDlpEngine.init()
