@@ -181,8 +181,8 @@ $cleaned
         filePath: String?,
         settings: AppSettings
     ) {
-        if (!hasAnyConfiguredProvider(settings)) return@withContext
-        if (settings.aiWifiOnly && !isWifiConnected()) return@withContext
+        if (!hasAnyConfiguredProvider(settings)) return
+        if (settings.aiWifiOnly && !isWifiConnected()) return
 
         if (settings.aiAutoTranslateTitles) {
             runCatching { translateTitle(mediaKey, rawTitle, settings, force = false) }
