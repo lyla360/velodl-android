@@ -244,8 +244,8 @@ data class AppSettings(
     val rememberPlaybackSpeed: Boolean = false,
     // AI (Gemini & Groq) preferences — API keys are stored encrypted separately in AiKeyStore
     val aiProviderMode: String = "AUTO",
-    val geminiModel: String = "gemini-2.5-flash",
-    val groqModel: String = "llama-3.3-70b-versatile",
+    val geminiModel: String = "gemini-flash-latest",
+    val groqModel: String = "openai/gpt-oss-120b",
     val aiAutoTranslateTitles: Boolean = false,
     val aiAutoTranslateSrt: Boolean = false,
     val aiWifiOnly: Boolean = true

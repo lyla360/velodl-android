@@ -925,6 +925,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _aiTestStatus = MutableStateFlow<String?>(null)
     val aiTestStatus: StateFlow<String?> = _aiTestStatus.asStateFlow()
 
+    private val _fetchedGeminiModels = MutableStateFlow<List<String>>(emptyList())
+    val fetchedGeminiModels: StateFlow<List<String>> = _fetchedGeminiModels.asStateFlow()
+
+    private val _fetchedGroqModels = MutableStateFlow<List<String>>(emptyList())
+    val fetchedGroqModels: StateFlow<List<String>> = _fetchedGroqModels.asStateFlow()
+
+    fun fetchAvailableModels(provider: AiProvider, keyOverride: String) {
+        if (_isAiBusy.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isAiBusy.value = true
+            _aiTestStatus.value = "جاري جلب النماذج المتاحة من ${provider.label}…"
+            val res = app.aiClient.listAvailableModels(provider, keyOverride)
+            _isAiBusy.value = false
+            res.fold(
+                onSuccess = { models ->
+                    if (models.isEmpty()) {
+                        _aiTestStatus.value = "لم يتم العثور على نماذج نصية متاحة في الحساب"
+                        return@fold
+                    }
+                    when (provider) {
+                        AiProvider.GEMINI -> {
+                            _fetchedGeminiModels.value = models
+                            if (settings.value.geminiModel !in models) {
+                                settingsRepo.updateGeminiModel(models.first())
+                            }
+                        }
+                        AiProvider.GROQ -> {
+                            _fetchedGroqModels.value = models
+                            if (settings.value.groqModel !in models) {
+                                settingsRepo.updateGroqModel(models.first())
+                            }
+                        }
+                        AiProvider.AUTO -> Unit
+                    }
+                    val msg = "تم جلب ${models.size} نموذجاً من ${provider.label} ✅"
+                    _aiTestStatus.value = msg
+                    emitMessage(msg)
+                },
+                onFailure = { err ->
+                    val m = "❌ ${err.message ?: "تعذر جلب النماذج"}"
+                    _aiTestStatus.value = m
+                    emitMessage(m)
+                }
+            )
+        }
+    }
+
     fun getSavedGeminiKey(): String = app.aiKeyStore.getGeminiKey()
     fun getSavedGroqKey(): String = app.aiKeyStore.getGroqKey()
 

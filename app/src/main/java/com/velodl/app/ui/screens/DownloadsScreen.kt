@@ -98,6 +98,7 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.velodl.app.VideoPlayerActivity
 import com.velodl.app.ai.AiMediaMeta
+import com.velodl.app.ai.SrtProcessor
 import com.velodl.app.data.DownloadStatus
 import com.velodl.app.data.DownloadTask
 import com.velodl.app.data.MediaType
@@ -152,6 +153,8 @@ fun DownloadsScreen(
     }
     var librarySort by remember { mutableStateOf(LibrarySort.NEWEST) }
     var libraryQuery by remember { mutableStateOf("") }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var groupByFolder by remember { mutableStateOf(false) }
     var menuItem by remember { mutableStateOf<LocalMediaItem?>(null) }
     var renameTarget by remember { mutableStateOf<LocalMediaItem?>(null) }
     var deleteTarget by remember { mutableStateOf<LocalMediaItem?>(null) }
@@ -296,17 +299,17 @@ fun DownloadsScreen(
     val haptic = LocalHapticFeedback.current
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Minimalist Snaptube Header with clear Back arrow
+        // Ultra-compact top bar: title + count on right, quick icons on left (saves ~45% vertical space!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.weight(1f)
             ) {
                 IconButton(onClick = onBack) {
                     Icon(
@@ -317,25 +320,62 @@ fun DownloadsScreen(
                 }
                 Column {
                     Text(
-                        text = "المكتبة والتحميلات",
+                        text = if (activeSection == ScreenSection.LIBRARY) "المكتبة" else "التحميلات",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
-                    val videoCount = localLibrary.count { !it.isAudio }
-                    val audioCount = localLibrary.count { it.isAudio }
                     val totalBytes = localLibrary.sumOf { it.sizeBytes }
+                    val subtitle = if (activeSection == ScreenSection.LIBRARY) {
+                        if (localLibrary.isEmpty()) "فارغة"
+                        else "\u2066${localLibrary.size}\u2069 مقطع" +
+                            if (totalBytes > 0L) " • \u2066${formatBytes(totalBytes)}\u2069" else ""
+                    } else {
+                        if (activeDownloadCount > 0) "$activeDownloadCount قيد التحميل الآن"
+                        else "${tasks.size} مهمة في السجل"
+                    }
                     Text(
-                        text = if (localLibrary.isEmpty()) "مقاطعك المحمّلة من الهاتف في بلاصة وحدة"
-                        else "${localLibrary.size} مقطع • $videoCount فيديو • $audioCount صوت" +
-                            if (totalBytes > 0L) " • ${formatBytes(totalBytes)}" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            if (hasFinished) {
-                TextButton(onClick = viewModel::clearFinishedTasks) {
-                    Text("مسح المكتمل", color = VeloGold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (activeSection == ScreenSection.LIBRARY) {
+                    IconButton(onClick = { showSearchBar = !showSearchBar; if (!showSearchBar) libraryQuery = "" }) {
+                        Icon(
+                            imageVector = if (showSearchBar) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = "بحث",
+                            tint = if (showSearchBar || libraryQuery.isNotEmpty()) VeloGold else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = { pickFileLauncher.launch(arrayOf("video/*", "audio/*")) }) {
+                        Icon(
+                            imageVector = AppIcons.Folder,
+                            contentDescription = "فتح ملف من الهاتف",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = { pickFolderLauncher.launch(null) }) {
+                        Icon(
+                            imageVector = AppIcons.VideoLibrary,
+                            contentDescription = "ربط مجلد",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = { viewModel.refreshLocalLibrary() }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "تحديث",
+                            tint = VeloGold
+                        )
+                    }
+                } else if (hasFinished) {
+                    TextButton(onClick = viewModel::clearFinishedTasks) {
+                        Text("مسح المكتمل", color = VeloGold)
+                    }
                 }
             }
         }
@@ -427,13 +467,36 @@ fun DownloadsScreen(
             }
         }
 
-        // Filter Chips (relevant to active section)
+        // Collapsible Search Bar (only opens when tapped!)
+        if (activeSection == ScreenSection.LIBRARY && (showSearchBar || libraryQuery.isNotEmpty())) {
+            OutlinedTextField(
+                value = libraryQuery,
+                onValueChange = { libraryQuery = it },
+                placeholder = { Text("ابحث بالاسم أو القناة…") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = VeloGold) },
+                trailingIcon = if (libraryQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { libraryQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "مسح")
+                        }
+                    }
+                } else null,
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            )
+        }
+
+        // Single sleek control bar: type filter + sort cycle + view toggle + AI translate (ALL fit cleanly!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             FilesFilter.entries.filter {
                 !(activeSection == ScreenSection.LIBRARY && it == FilesFilter.ACTIVE)
@@ -441,45 +504,49 @@ fun DownloadsScreen(
                 FilterChip(
                     selected = selectedFilter == filter,
                     onClick = { selectedFilter = filter },
-                    label = { Text(filter.label) }
+                    label = { Text(filter.label, style = MaterialTheme.typography.labelMedium) }
+                )
+            }
+            if (activeSection == ScreenSection.LIBRARY && localLibrary.isNotEmpty()) {
+                AssistChip(
+                    onClick = {
+                        val next = LibrarySort.entries[(librarySort.ordinal + 1) % LibrarySort.entries.size]
+                        librarySort = next
+                    },
+                    label = { Text("⇅ ${librarySort.label}", style = MaterialTheme.typography.labelMedium) }
+                )
+                AssistChip(
+                    onClick = {
+                        val next = if (libraryViewMode == LibraryViewMode.GRID) LibraryViewMode.LIST else LibraryViewMode.GRID
+                        libraryViewMode = next
+                        libraryPrefs.edit().putString("view_mode", next.name).apply()
+                    },
+                    label = { Text(if (libraryViewMode == LibraryViewMode.GRID) "قائمة" else "شبكة", style = MaterialTheme.typography.labelMedium) }
+                )
+                AssistChip(
+                    onClick = { groupByFolder = !groupByFolder },
+                    label = { Text(if (groupByFolder) "مجمّع ✓" else "مجلدات", style = MaterialTheme.typography.labelMedium) }
+                )
+                AssistChip(
+                    onClick = {
+                        viewModel.translateBatchTitlesWithAi(
+                            visibleLibrary.map { it.uriString to it.name }
+                        )
+                    },
+                    enabled = !isAiBusy && visibleLibrary.isNotEmpty(),
+                    label = { Text(if (isAiBusy) "جاري…" else "✨ ترجمة", style = MaterialTheme.typography.labelMedium, color = VeloGold) }
                 )
             }
         }
 
-        // Local files access (shown cleanly in Library tab)
-        if (activeSection == ScreenSection.LIBRARY) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AssistChip(
-                onClick = { pickFileLauncher.launch(arrayOf("video/*", "audio/*")) },
-                label = { Text("الدخول إلى الملفات") },
-                leadingIcon = {
-                    Icon(AppIcons.Folder, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
-                }
+        if (activeSection == ScreenSection.LIBRARY && isScanningLibrary) {
+            LinearProgressIndicator(
+                color = VeloGold,
+                trackColor = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
             )
-            AssistChip(
-                onClick = { pickFolderLauncher.launch(null) },
-                label = { Text("اختيار مجلد") },
-                leadingIcon = {
-                    Icon(AppIcons.VideoLibrary, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
-                }
-            )
-            IconButton(onClick = { viewModel.refreshLocalLibrary() }) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "تحديث المكتبة", tint = VeloGold)
-            }
-            if (isScanningLibrary) {
-                Text(
-                    text = "كنقرا المقاطع من الهاتف…",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
         }
 
         val showEmpty = (activeSection == ScreenSection.DOWNLOADS && filteredTasks.isEmpty()) ||
@@ -577,90 +644,30 @@ fun DownloadsScreen(
                 }
 
                 if (activeSection == ScreenSection.LIBRARY && localLibrary.isNotEmpty()) {
-                    item(
-                        key = "local-library-header",
-                        span = { GridItemSpan(maxLineSpan) }
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(top = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "مكتبة الهاتف",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "${visibleLibrary.size} مقطع من Downloads/VeloDL والمجلد المختار، بلا تكرار",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            OutlinedTextField(
-                                value = libraryQuery,
-                                onValueChange = { libraryQuery = it },
-                                placeholder = { Text("ابحث بالاسم أو القناة/المجلد…") },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = VeloGold)
-                                },
-                                trailingIcon = if (libraryQuery.isNotEmpty()) {
-                                    {
-                                        IconButton(onClick = { libraryQuery = "" }) {
-                                            Icon(Icons.Rounded.Close, contentDescription = "مسح البحث")
-                                        }
-                                    }
-                                } else null,
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                            Text(
-                                text = "اضغط مطولاً على أي مقطع للمشاركة أو إعادة التسمية أو الحذف",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                LibraryViewMode.entries.forEach { mode ->
-                                    FilterChip(
-                                        selected = libraryViewMode == mode,
-                                        onClick = {
-                                            libraryViewMode = mode
-                                            libraryPrefs.edit().putString("view_mode", mode.name).apply()
-                                        },
-                                        label = { Text(mode.label) }
-                                    )
-                                }
-                                LibrarySort.entries.forEach { sort ->
-                                    FilterChip(
-                                        selected = librarySort == sort,
-                                        onClick = { librarySort = sort },
-                                        label = { Text(sort.label) }
-                                    )
-                                }
-                                AssistChip(
-                                    onClick = {
-                                        viewModel.translateBatchTitlesWithAi(
-                                            visibleLibrary.map { it.uriString to it.name }
-                                        )
-                                    },
-                                    enabled = !isAiBusy && visibleLibrary.isNotEmpty(),
-                                    label = { Text(if (isAiBusy) "جاري الترجمة…" else "✨ ترجمة العناوين") }
+                    if (!groupByFolder) {
+                        // Flat balanced 2-column grid — ZERO lonely half-width cards!
+                        gridItems(visibleLibrary, key = { "local-" + it.uriString }) { item ->
+                            val meta = aiMetadata[item.uriString]
+                            val watchFrac = playerPrefs.getFloat("prog_${item.uriString.hashCode()}", 0f)
+                            if (libraryViewMode == LibraryViewMode.GRID) {
+                                LocalMediaGridCard(
+                                    item = item,
+                                    aiMeta = meta,
+                                    watchProgress = watchFrac,
+                                    onPlay = { playLocalItem(item, visibleLibrary) },
+                                    onLongPress = { menuItem = item }
+                                )
+                            } else {
+                                LocalMediaCard(
+                                    item = item,
+                                    aiMeta = meta,
+                                    watchProgress = watchFrac,
+                                    onPlay = { playLocalItem(item, visibleLibrary) },
+                                    onLongPress = { menuItem = item }
                                 )
                             }
                         }
-                    }
+                    } else {
                     groupedLibrary.forEach { (folder, itemsInFolder) ->
                         item(
                             key = "folder-$folder",
@@ -713,6 +720,7 @@ fun DownloadsScreen(
                                 )
                             }
                         }
+                    }
                     }
                     if (visibleLibrary.isEmpty()) {
                         item(
@@ -1257,11 +1265,13 @@ private fun LocalMediaGridCard(
     onLongPress: () -> Unit = {}
 ) {
     val arabicTitle = aiMeta?.arabicTitle?.takeIf { it.isNotBlank() }
-    val displayTitle = arabicTitle ?: item.name
+    val cleanName = remember(item.name) { SrtProcessor.cleanRawTitle(item.name) }
+    val displayTitle = arabicTitle ?: cleanName
+    val folderChip = item.folderLabel.substringAfterLast('/').takeIf { it.isNotBlank() && it != "VeloDL" }
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = { onPlay() }, onLongClick = { onLongPress() })
@@ -1271,7 +1281,7 @@ private fun LocalMediaGridCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
             ) {
                 LocalThumbnail(item = item, modifier = Modifier.fillMaxSize())
                 if (!aiMeta?.subtitleBadge.isNullOrBlank()) {
@@ -1305,29 +1315,20 @@ private fun LocalMediaGridCard(
                 }
             }
             Column(
-                modifier = Modifier.padding(10.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
                     text = if (arabicTitle != null) "✨ $displayTitle" else displayTitle,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (arabicTitle != null) {
-                    Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
                 Text(
                     text = listOf(
-                        if (item.sizeBytes > 0L) formatBytes(item.sizeBytes) else "",
-                        if (item.isAudio) "صوت" else "فيديو"
+                        if (item.sizeBytes > 0L) "\u2066${formatBytes(item.sizeBytes)}\u2069" else "",
+                        folderChip ?: if (item.isAudio) "صوت" else "فيديو"
                     ).filter { it.isNotBlank() }.joinToString(" • "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1349,7 +1350,8 @@ private fun LocalMediaCard(
     onLongPress: () -> Unit = {}
 ) {
     val arabicTitle = aiMeta?.arabicTitle?.takeIf { it.isNotBlank() }
-    val displayTitle = arabicTitle ?: item.name
+    val cleanName = remember(item.name) { SrtProcessor.cleanRawTitle(item.name) }
+    val displayTitle = arabicTitle ?: cleanName
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -1420,7 +1422,7 @@ private fun LocalMediaCard(
                 }
                 Text(
                     text = listOf(
-                        if (item.sizeBytes > 0L) formatBytes(item.sizeBytes) else "",
+                        if (item.sizeBytes > 0L) "\u2066${formatBytes(item.sizeBytes)}\u2069" else "",
                         item.folderLabel.substringAfterLast('/')
                     ).filter { it.isNotBlank() }.joinToString(" • "),
                     style = MaterialTheme.typography.labelSmall,

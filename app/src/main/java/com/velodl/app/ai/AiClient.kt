@@ -107,11 +107,76 @@ class AiClient(
         }
         val ping = "Reply with only the single word: OK"
         val res = when (provider) {
-            AiProvider.GEMINI -> callGemini(key, model.ifBlank { DEFAULT_GEMINI_MODEL }, ping, "", 0.0)
+            AiProvider.GEMINI -> callGemini(key, model.ifBlank { DEFAULT_GEMINI_MODEL }, ping, "", null)
             AiProvider.GROQ -> callGroq(key, model.ifBlank { DEFAULT_GROQ_MODEL }, ping, "", 0.0)
             AiProvider.AUTO -> return Result.failure(IllegalArgumentException("اختر مزوداً محدداً"))
         }
         return res.map { "متصل بنجاح (${provider.label} • ${model.ifBlank { if (provider == AiProvider.GEMINI) DEFAULT_GEMINI_MODEL else DEFAULT_GROQ_MODEL }})" }
+    }
+
+    /**
+     * Fetches the live list of active models directly from the user's Gemini or Groq account,
+     * so newly released models (e.g. Gemini 4/5 or newer Groq models) appear immediately without app updates.
+     */
+    fun listAvailableModels(provider: AiProvider, apiKeyOverride: String): Result<List<String>> = runCatching {
+        val key = apiKeyOverride.trim().ifBlank {
+            when (provider) {
+                AiProvider.GEMINI -> keyStore.getGeminiKey()
+                AiProvider.GROQ -> keyStore.getGroqKey()
+                AiProvider.AUTO -> throw IllegalArgumentException("اختر مزوداً محدداً")
+            }
+        }
+        if (key.isBlank()) throw IllegalStateException("أدخل المفتاح أولاً قبل جلب النماذج")
+
+        when (provider) {
+            AiProvider.GEMINI -> {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models?key=$key&pageSize=100"
+                val raw = getJson(url, emptyMap())
+                val arr = JSONObject(raw).optJSONArray("models") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val methods = obj.optJSONArray("supportedGenerationMethods") ?: continue
+                        var supportsGen = false
+                        for (j in 0 until methods.length()) {
+                            if (methods.optString(j) == "generateContent") { supportsGen = true; break }
+                        }
+                        if (!supportsGen) continue
+                        val name = obj.optString("name").removePrefix("models/").trim()
+                        if (name.isNotBlank() && !name.contains("embedding", ignoreCase = true) && !name.contains("imagen", ignoreCase = true)) {
+                            add(name)
+                        }
+                    }
+                }.distinct().sortedWith(
+                    compareByDescending<String> { it.contains("flash-latest") || it.contains("flash") }
+                        .thenByDescending { it }
+                )
+            }
+            AiProvider.GROQ -> {
+                val raw = getJson(
+                    "https://api.groq.com/openai/v1/models",
+                    mapOf("Authorization" to "Bearer $key")
+                )
+                val arr = JSONObject(raw).optJSONArray("data") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").trim()
+                        if (id.isBlank()) continue
+                        val isAudioOrSafety = id.contains("whisper", true) ||
+                            id.contains("guard", true) ||
+                            id.contains("tts", true) ||
+                            id.contains("embed", true) ||
+                            id.contains("playai", true)
+                        if (!isAudioOrSafety) add(id)
+                    }
+                }.distinct().sortedWith(
+                    compareByDescending<String> { it.contains("gpt-oss") || it.contains("qwen") }
+                        .thenBy { it }
+                )
+            }
+            AiProvider.AUTO -> emptyList()
+        }
     }
 
     private fun callGemini(
@@ -119,9 +184,10 @@ class AiClient(
         model: String,
         prompt: String,
         systemInstruction: String,
-        temperature: Double
+        temperature: Double?
     ): Result<AiCompletionResult> = runCatching {
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent?key=${apiKey.trim()}"
+        val cleanModel = model.trim().removePrefix("models/")
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent?key=${apiKey.trim()}"
         val payload = JSONObject().apply {
             if (systemInstruction.isNotBlank()) {
                 put("system_instruction", JSONObject().apply {
@@ -134,9 +200,19 @@ class AiClient(
                     put("parts", JSONArray().put(JSONObject().put("text", prompt)))
                 }
             ))
-            put("generationConfig", JSONObject().apply {
-                put("temperature", temperature)
-            })
+            // Gemini 3.6+ / 4.x / latest / helium reject or ignore custom temperature overrides
+            val omitTemp = cleanModel.contains("gemini-3.6") ||
+                cleanModel.contains("gemini-3.7") ||
+                cleanModel.contains("gemini-3.8") ||
+                cleanModel.contains("gemini-4") ||
+                cleanModel.contains("gemini-5") ||
+                cleanModel.contains("helium") ||
+                cleanModel.contains("latest")
+            if (temperature != null && !omitTemp) {
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", temperature)
+                })
+            }
         }
 
         val responseBody = postJson(endpoint, payload.toString(), headers = emptyMap())
@@ -197,6 +273,32 @@ class AiClient(
         AiCompletionResult(text = text, providerUsed = AiProvider.GROQ, estimatedTokens = estimated)
     }
 
+    private fun getJson(urlStr: String, headers: Map<String, String>): String {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 12_000
+            readTimeout = 20_000
+            setRequestProperty("Accept", "application/json")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val hint = when (code) {
+                    401, 403 -> "مفتاح API غير صالح أو مرفوض ($code)"
+                    429 -> "تم تجاوز حد الطلبات ($code)"
+                    else -> "خطأ من الخادم ($code): ${text.take(180)}"
+                }
+                throw IOException(hint)
+            }
+            text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     private fun postJson(urlStr: String, body: String, headers: Map<String, String>): String {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -227,18 +329,31 @@ class AiClient(
     }
 
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
-        const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+        const val DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
+        const val DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 
         val GEMINI_MODELS = listOf(
-            "gemini-2.5-flash",
-            "gemini-2.5-flash-lite",
-            "gemini-2.0-flash"
+            "gemini-flash-latest",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-4-neon"
         )
         val GROQ_MODELS = listOf(
+            "openai/gpt-oss-120b",
+            "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b"
+        )
+
+        val RETIRED_GROQ_MODELS = setOf(
             "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
             "qwen/qwen3-32b"
+        )
+        val RETIRED_GEMINI_MODELS = setOf(
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+            "gemini-1.5-flash"
         )
     }
 }

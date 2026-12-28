@@ -112,8 +112,12 @@ class SettingsRepository(private val context: Context) {
             seekStepSeconds = (prefs[Keys.SEEK_STEP_SECONDS] ?: 10).coerceIn(5, 60),
             rememberPlaybackSpeed = prefs[Keys.REMEMBER_PLAYBACK_SPEED] ?: false,
             aiProviderMode = prefs[Keys.AI_PROVIDER_MODE] ?: "AUTO",
-            geminiModel = prefs[Keys.GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: "gemini-2.5-flash",
-            groqModel = prefs[Keys.GROQ_MODEL]?.takeIf { it.isNotBlank() } ?: "llama-3.3-70b-versatile",
+            geminiModel = prefs[Keys.GEMINI_MODEL]
+                ?.takeIf { it.isNotBlank() && it !in com.velodl.app.ai.AiClient.RETIRED_GEMINI_MODELS }
+                ?: com.velodl.app.ai.AiClient.DEFAULT_GEMINI_MODEL,
+            groqModel = prefs[Keys.GROQ_MODEL]
+                ?.takeIf { it.isNotBlank() && it !in com.velodl.app.ai.AiClient.RETIRED_GROQ_MODELS }
+                ?: com.velodl.app.ai.AiClient.DEFAULT_GROQ_MODEL,
             aiAutoTranslateTitles = prefs[Keys.AI_AUTO_TRANSLATE_TITLES] ?: false,
             aiAutoTranslateSrt = prefs[Keys.AI_AUTO_TRANSLATE_SRT] ?: false,
             aiWifiOnly = prefs[Keys.AI_WIFI_ONLY] ?: true
@@ -254,11 +258,11 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun updateGeminiModel(model: String) {
-        context.dataStore.edit { it[Keys.GEMINI_MODEL] = model.trim().ifBlank { "gemini-2.5-flash" } }
+        context.dataStore.edit { it[Keys.GEMINI_MODEL] = model.trim().ifBlank { com.velodl.app.ai.AiClient.DEFAULT_GEMINI_MODEL } }
     }
 
     suspend fun updateGroqModel(model: String) {
-        context.dataStore.edit { it[Keys.GROQ_MODEL] = model.trim().ifBlank { "llama-3.3-70b-versatile" } }
+        context.dataStore.edit { it[Keys.GROQ_MODEL] = model.trim().ifBlank { com.velodl.app.ai.AiClient.DEFAULT_GROQ_MODEL } }
     }
 
     suspend fun updateAiAutoTranslateTitles(enabled: Boolean) {

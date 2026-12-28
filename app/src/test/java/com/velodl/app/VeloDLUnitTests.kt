@@ -108,6 +108,12 @@ class SrtProcessorTest {
     }
 
     @Test
+    fun cleanRawTitle_stripsSocialStatsPrefix() {
+        val cleaned = SrtProcessor.cleanRawTitle("20K views · 547 reactions | اكتشف أنه مجرد شخصية محكوم عليها.mp4")
+        assertEquals("اكتشف أنه مجرد شخصية محكوم عليها", cleaned)
+    }
+
+    @Test
     fun looksArabic_detectsCorrectly() {
         assertTrue(SrtProcessor.looksArabic("شرح تطبيق VeloDL الجديد"))
         assertFalse(SrtProcessor.looksArabic("Learn Kotlin in 10 minutes"))

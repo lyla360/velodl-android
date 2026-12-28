@@ -152,9 +152,14 @@ $inputArray
         }
     }
 
+    private val socialStatsPrefixRegex = Regex(
+        """(?i)^\s*[\d.,]+[KMB]?\s*(views?|reactions?|likes?|shares?|comments?)\s*([·•|,]\s*[\d.,]+[KMB]?\s*(views?|reactions?|likes?|shares?|comments?))*\s*[|:\-–—]\s*"""
+    )
+
     fun cleanRawTitle(raw: String): String {
         var cleaned = raw.trim()
         cleaned = videoExtRegex.replace(cleaned, "")
+        cleaned = socialStatsPrefixRegex.replace(cleaned, "")
         cleaned = noiseTagRegex.replace(cleaned, " ")
         cleaned = hashtagRegex.replace(cleaned, " ")
         cleaned = cleaned.replace('_', ' ')
