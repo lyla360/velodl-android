@@ -394,6 +394,7 @@ class YtDlpEngine(private val context: Context) {
                     stagingDir = stagingDir,
                     includeAutoSubs = false,
                     includeSubtitles = true,
+                    smartOrganizer = smartOrganizer,
                     onProgress = onProgress
                 )
                 if (manualOnlyResult.isSuccess) return@withContext manualOnlyResult
@@ -408,6 +409,7 @@ class YtDlpEngine(private val context: Context) {
                     stagingDir = stagingDir,
                     includeAutoSubs = false,
                     includeSubtitles = false,
+                    smartOrganizer = smartOrganizer,
                     onProgress = onProgress
                 )
                 if (videoOnlyResult.isSuccess) {
@@ -423,7 +425,7 @@ class YtDlpEngine(private val context: Context) {
         }
     }
 
-    private fun tryExecuteOnce(
+    private suspend fun tryExecuteOnce(
         processId: String,
         config: DownloadConfig,
         cookiesContent: String,
@@ -431,6 +433,7 @@ class YtDlpEngine(private val context: Context) {
         stagingDir: File,
         includeSubtitles: Boolean,
         includeAutoSubs: Boolean,
+        smartOrganizer: (suspend (rawFileName: String, url: String) -> SmartRenamePlan?)? = null,
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Result<ExportedMedia> {
         return try {
