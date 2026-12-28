@@ -6,12 +6,14 @@ import android.util.Log
 import com.velodl.app.ai.AiSearchResult
 import com.velodl.app.ai.SmartRenamePlan
 import com.velodl.app.data.DownloadConfig
+import com.velodl.app.data.DownloadEngine
 import com.velodl.app.data.ExtractedFormat
 import com.velodl.app.data.MediaPreview
 import com.velodl.app.data.MediaType
 import com.velodl.app.data.PlaylistEntry
 import com.velodl.app.data.VideoContainer
 import com.velodl.app.data.YouTubeClientMode
+import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -39,6 +41,10 @@ class YtDlpEngine(private val context: Context) {
         private set
 
     @Volatile
+    var isAria2cAvailable: Boolean = false
+        private set
+
+    @Volatile
     var initError: String? = null
         private set
 
@@ -48,6 +54,12 @@ class YtDlpEngine(private val context: Context) {
         try {
             YoutubeDL.getInstance().init(context)
             FFmpeg.getInstance().init(context)
+            isAria2cAvailable = runCatching {
+                Aria2c.getInstance().init(context)
+                true
+            }.onFailure {
+                Log.w(TAG, "aria2c init failed; falling back to yt-dlp", it)
+            }.getOrDefault(false)
             isInitialized = true
             initError = null
         } catch (e: Throwable) {
@@ -321,6 +333,7 @@ class YtDlpEngine(private val context: Context) {
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Result<ExportedMedia> = withContext(Dispatchers.IO) {
         val stagingDir = MediaExporter.createStagingDir(context, processId)
+        val recentLogs = ArrayDeque<String>(24)
         var shouldCleanupStaging = false
         try {
             ensureInitialized()
@@ -336,6 +349,9 @@ class YtDlpEngine(private val context: Context) {
                 val cleanLine = line.trim()
                 if (cleanLine.startsWith(PATH_MARKER)) {
                     reportedPath = cleanLine.removePrefix(PATH_MARKER).trim()
+                }
+                if (cleanLine.isNotBlank()) {
+                    recordLogLine(recentLogs, cleanLine)
                 }
                 onProgress(progress, etaInSeconds, cleanLine)
             }
@@ -428,7 +444,32 @@ class YtDlpEngine(private val context: Context) {
                     )
                 }
             }
-            Result.failure(e)
+            if (e is CancellationException) {
+                Result.failure(e)
+            } else if (config.downloadEngine == DownloadEngine.ARIA2C) {
+                // Automatic safe fallback: if aria2c fails on a specific site/stream, retry cleanly with built-in yt-dlp
+                ensureActive()
+                onProgress(5f, -1L, "تعذر التحميل عبر aria2c — التبديل التلقائي إلى yt-dlp المدمج...")
+                val fallbackResult = tryExecuteOnce(
+                    processId = processId,
+                    config = config.copy(downloadEngine = DownloadEngine.YTDLP),
+                    cookiesContent = cookiesContent,
+                    autoSyncBrowserCookies = autoSyncBrowserCookies,
+                    stagingDir = stagingDir,
+                    includeAutoSubs = true,
+                    includeSubtitles = config.downloadSubtitles,
+                    smartOrganizer = smartOrganizer,
+                    onProgress = onProgress
+                )
+                if (fallbackResult.isSuccess) {
+                    shouldCleanupStaging = true
+                    fallbackResult
+                } else {
+                    Result.failure(RuntimeException(formatDiagnosticError(fallbackResult.exceptionOrNull() ?: e, recentLogs), e))
+                }
+            } else {
+                Result.failure(RuntimeException(formatDiagnosticError(e, recentLogs), e))
+            }
         } finally {
             // Preserve .part files across crashes, pauses, Wi-Fi drops, and retries so downloads resume!
             if (shouldCleanupStaging) {
@@ -466,6 +507,9 @@ class YtDlpEngine(private val context: Context) {
                 val cleanLine = line.trim()
                 if (cleanLine.startsWith(PATH_MARKER)) {
                     reportedPath = cleanLine.removePrefix(PATH_MARKER).trim()
+                }
+                if (cleanLine.isNotBlank()) {
+                    recordLogLine(recentLogs, cleanLine)
                 }
                 onProgress(progress, etaInSeconds, cleanLine)
             }
@@ -528,11 +572,52 @@ class YtDlpEngine(private val context: Context) {
             candidate.contains("Sign in to confirm", ignoreCase = true) ->
                 "يطلب يوتيوب التحقق — سجّل الدخول في تبويب YouTube المدمج (تُزامَن الكوكيز تلقائياً) أو أضف Cookies من الإعدادات."
             candidate.contains("HTTP Error 403", ignoreCase = true) ->
-                "خطأ 403 من الخادم — حدّث yt-dlp من الإعدادات أو بدّل وضع YouTube Client."
+                "خطأ 403 من الخادم — قد تكون صلاحية الرابط انتهت. اضغط إعادة المحاولة للاستئناف من .part أو حدّث yt-dlp."
+            candidate.contains("Read timed out", ignoreCase = true) ||
+                candidate.contains("Connection reset", ignoreCase = true) ||
+                candidate.contains("Connection aborted", ignoreCase = true) ||
+                candidate.contains("Temporary failure", ignoreCase = true) ->
+                "انقطع الاتصال بالشبكة أثناء التحميل — اضغط إعادة المحاولة للاستئناف من حيث توقف."
+            candidate.contains("No space left", ignoreCase = true) ||
+                candidate.contains("ENOSPC", ignoreCase = true) ->
+                "المساحة غير كافية على الهاتف لإكمال هذا الملف."
             candidate.contains("Permission denied", ignoreCase = true) ->
                 "تعذر الوصول للتخزين — تأكد من الصلاحيات."
             else -> candidate
         }
+    }
+
+    private fun recordLogLine(buffer: ArrayDeque<String>, line: String) {
+        synchronized(buffer) {
+            if (line.startsWith("[download]") && line.contains("%") && buffer.isNotEmpty() && buffer.last().startsWith("[download]") && buffer.last().contains("%")) {
+                buffer.removeLast()
+            }
+            if (buffer.size >= 24) buffer.removeFirst()
+            buffer.addLast(line.take(400))
+        }
+    }
+
+    private fun formatDiagnosticError(error: Throwable, recentLogs: ArrayDeque<String>): String {
+        val msg = error.message?.trim().orEmpty()
+        val causeMsg = error.cause?.message?.trim().orEmpty()
+        val snapshot = synchronized(recentLogs) { recentLogs.toList() }
+        if (msg.isNotBlank() && msg.length > 10 && snapshot.isEmpty()) {
+            return msg
+        }
+        return buildString {
+            if (msg.isNotBlank()) {
+                appendLine(msg)
+            } else {
+                appendLine("${error::class.java.simpleName} (بدون رسالة خطأ — غالباً انقطاع الشبكة أو إيقاف العملية من النظام في الخلفية)")
+            }
+            if (causeMsg.isNotBlank() && causeMsg != msg) {
+                appendLine("Cause: $causeMsg")
+            }
+            if (snapshot.isNotEmpty()) {
+                appendLine("--- آخر أسطر yt-dlp ---")
+                snapshot.forEach { appendLine(it) }
+            }
+        }.trim()
     }
 
     /**
@@ -593,14 +678,26 @@ class YtDlpEngine(private val context: Context) {
         request.addOption("--no-warnings")
         request.addOption("--no-check-certificates")
         request.addOption("--no-embed-info-json")
-        request.addOption("--force-overwrites")
+        request.addOption("--no-overwrites")
         request.addOption("--no-simulate")
         request.addOption("--progress")
         request.addOption("--newline")
         request.addOption("--print", "after_move:${PATH_MARKER}%(filepath)s")
         request.addOption("-N", config.concurrentFragments.coerceIn(1, 8).toString())
-        // Resume partial .part files in the per-task staging dir (retry / auto-resume after app death).
+        // Resilience for large multi-GB downloads & slow/background networks
         request.addOption("--continue")
+        request.addOption("--retries", "15")
+        request.addOption("--fragment-retries", "15")
+        request.addOption("--file-access-retries", "5")
+        request.addOption("--retry-sleep", "3")
+        request.addOption("--socket-timeout", "30")
+        if (config.downloadEngine == DownloadEngine.ARIA2C && isAria2cAvailable && config.trimStartSec == null) {
+            request.addOption("--downloader", "libaria2c.so")
+            request.addOption(
+                "--downloader-args",
+                "aria2c:-c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=10 --retry-wait=3 --summary-interval=1"
+            )
+        }
         if (config.speedLimitKBps > 0) {
             request.addOption("--limit-rate", "${config.speedLimitKBps}K")
         }

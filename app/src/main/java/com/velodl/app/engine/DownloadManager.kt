@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -396,6 +397,31 @@ class DownloadManager(
         ids.forEach { pauseDownload(it) }
     }
 
+    /** Called by DownloadService.onTimeout() on Android 15 so .part files are kept and auto-resumed. */
+    fun pauseAllForSystemTimeout() {
+        tasks.value
+            .filter {
+                it.status == DownloadStatus.QUEUED ||
+                    it.status == DownloadStatus.FETCHING ||
+                    it.status == DownloadStatus.DOWNLOADING ||
+                    it.status == DownloadStatus.MERGING
+            }
+            .forEach { task ->
+                engine.cancel(task.id)
+                activeJobs.remove(task.id)?.cancel()
+                scope.launch {
+                    historyRepository.updateTask(task.id) {
+                        it.copy(
+                            status = DownloadStatus.PAUSED,
+                            autoResume = true,
+                            etaSeconds = -1L,
+                            statusLine = "أوقف النظام الخدمة مؤقتاً (حد 6 ساعات) — اضغط استئناف للمتابعة"
+                        )
+                    }
+                }
+            }
+    }
+
     fun resumeAllPaused() {
         tasks.value
             .filter { it.status == DownloadStatus.PAUSED }
@@ -477,6 +503,7 @@ class DownloadManager(
                 val mergedConfig = initialTask.config.copy(
                     concurrentFragments = freshSettings.concurrentFragments,
                     youtubeClient = freshSettings.youtubeClient,
+                    downloadEngine = freshSettings.downloadEngine,
                     preventRedownload = freshSettings.preventRedownload,
                     organizeByChannel = freshSettings.organizeByChannel,
                     speedLimitKBps = freshSettings.speedLimitKBps
@@ -529,27 +556,58 @@ class DownloadManager(
                             it.url.trim().trimEnd('/') == mergedConfig.url.trim().trimEnd('/')
                     }
 
-                val result = if (tiktokAlreadyDownloaded) {
+                var result: Result<ExportedMedia> = if (tiktokAlreadyDownloaded) {
                     Result.failure<ExportedMedia>(
                         AlreadyDownloadedException("تم تحميل هذا الفيديو من قبل وهو موجود في Downloads/VeloDL")
                     )
-                } else if (useDedicatedTikTok) {
-                    val ttResult = TikTokNoWatermarkEngine.downloadNoWatermark(
-                        context = context,
-                        taskId = taskId,
-                        config = mergedConfig,
-                        wifiOnly = freshSettings.wifiOnly,
-                        wifiNetworkProvider = { findStrictWifiNetwork() },
-                        onProgress = onProgressCallback
-                    )
-                    if (ttResult.isSuccess) {
-                        ttResult
-                    } else if (ttResult.exceptionOrNull() is TikTokNoWatermarkEngine.WifiRequiredException) {
-                        ttResult
-                    } else {
-                        // Re-check Wi-Fi before falling back to yt-dlp
-                        if (wifiOnlyEnabled && !isStrictWifiConnected()) {
-                            Result.failure(TikTokNoWatermarkEngine.WifiRequiredException())
+                } else {
+                    Result.failure(IllegalStateException("لم يبدأ التحميل"))
+                }
+
+                if (!tiktokAlreadyDownloaded) {
+                    val maxAttempts = if (useDedicatedTikTok) 1 else 3
+                    for (attempt in 1..maxAttempts) {
+                        if (attempt > 1) {
+                            val backoffSec = attempt * 3L
+                            historyRepository.updateTask(taskId) {
+                                it.copy(statusLine = "انقطع الاتصال — إعادة المحاولة ($attempt/$maxAttempts) خلال $backoffSec ث...")
+                            }
+                            delay(backoffSec * 1000L)
+                            if (freshSettings.wifiOnly && !isStrictWifiConnected()) {
+                                markWaitingForWifi(taskId)
+                                return@withDynamicSlot
+                            }
+                            val statusNow = tasks.value.firstOrNull { it.id == taskId }?.status
+                            if (statusNow == DownloadStatus.CANCELED || manualPauseIds.contains(taskId)) {
+                                return@withDynamicSlot
+                            }
+                        }
+
+                        result = if (useDedicatedTikTok) {
+                            val ttResult = TikTokNoWatermarkEngine.downloadNoWatermark(
+                                context = context,
+                                taskId = taskId,
+                                config = mergedConfig,
+                                wifiOnly = freshSettings.wifiOnly,
+                                wifiNetworkProvider = { findStrictWifiNetwork() },
+                                onProgress = onProgressCallback
+                            )
+                            if (ttResult.isSuccess || ttResult.exceptionOrNull() is TikTokNoWatermarkEngine.WifiRequiredException) {
+                                ttResult
+                            } else if (wifiOnlyEnabled && !isStrictWifiConnected()) {
+                                Result.failure(TikTokNoWatermarkEngine.WifiRequiredException())
+                            } else {
+                                engine.executeDownload(
+                                    processId = taskId,
+                                    config = mergedConfig,
+                                    cookiesContent = freshSettings.cookiesContent,
+                                    autoSyncBrowserCookies = freshSettings.autoSyncBrowserCookies,
+                                    smartOrganizer = { rawName, url ->
+                                        smartOrganizer?.invoke(rawName, url, initialTask.uploader)
+                                    },
+                                    onProgress = onProgressCallback
+                                )
+                            }
                         } else {
                             engine.executeDownload(
                                 processId = taskId,
@@ -562,18 +620,31 @@ class DownloadManager(
                                 onProgress = onProgressCallback
                             )
                         }
+
+                        if (result.isSuccess) break
+                        val err = result.exceptionOrNull()
+                        if (err is CancellationException ||
+                            err is AlreadyDownloadedException ||
+                            err is TikTokNoWatermarkEngine.WifiRequiredException ||
+                            manualPauseIds.contains(taskId) ||
+                            pausingForWifiIds.contains(taskId) ||
+                            tasks.value.firstOrNull { it.id == taskId }?.status == DownloadStatus.CANCELED
+                        ) {
+                            break
+                        }
+                        val errText = err?.message.orEmpty()
+                        val isTransient = errText.isBlank() ||
+                            errText.contains("timed out", true) ||
+                            errText.contains("Connection reset", true) ||
+                            errText.contains("Connection aborted", true) ||
+                            errText.contains("Temporary failure", true) ||
+                            errText.contains("HTTP Error 403", true) ||
+                            errText.contains("HTTP Error 5", true) ||
+                            errText.contains("EOF", true) ||
+                            errText.contains("Broken pipe", true) ||
+                            errText.contains("بدون رسالة خطأ", true)
+                        if (!isTransient) break
                     }
-                } else {
-                    engine.executeDownload(
-                        processId = taskId,
-                        config = mergedConfig,
-                        cookiesContent = freshSettings.cookiesContent,
-                        autoSyncBrowserCookies = freshSettings.autoSyncBrowserCookies,
-                        smartOrganizer = { rawName, url ->
-                            smartOrganizer?.invoke(rawName, url, initialTask.uploader)
-                        },
-                        onProgress = onProgressCallback
-                    )
                 }
 
                 result.fold(
@@ -646,7 +717,8 @@ class DownloadManager(
                         } else if (wasPausedForWifi) {
                             markWaitingForWifi(taskId)
                         } else if (currentStatus != DownloadStatus.CANCELED) {
-                            val rawError = error.message ?: "حدث خطأ غير متوقع"
+                            val rawError = error.message?.takeIf { it.isNotBlank() }
+                                ?: error.stackTraceToString().take(2000).ifBlank { "حدث خطأ غير متوقع (${error::class.java.simpleName})" }
                             historyRepository.updateTask(taskId) {
                                 it.copy(
                                     status = DownloadStatus.FAILED,

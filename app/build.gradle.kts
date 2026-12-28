@@ -13,8 +13,8 @@ android {
         applicationId = "com.velodl.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 23
-        versionName = "3.9.2"
+        versionCode = 24
+        versionName = "3.9.3"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -113,10 +113,11 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
 
-    // Core yt-dlp + FFmpeg engine (aria2c removed to reduce APK size; yt-dlp uses built-in concurrent fragments)
+    // Core yt-dlp + FFmpeg + aria2c (fast 16-connection external downloader, switchable with yt-dlp)
     val youtubedlAndroid = "0.18.1"
     implementation("io.github.junkfood02.youtubedl-android:library:$youtubedlAndroid")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:$youtubedlAndroid")
+    implementation("io.github.junkfood02.youtubedl-android:aria2c:$youtubedlAndroid")
 
     // Built-in Pro Video Player (Media3 ExoPlayer with PiP & MKV/MP4/WEBM/Subtitles)
     val media3Version = "1.5.1"

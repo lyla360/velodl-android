@@ -79,6 +79,7 @@ import com.velodl.app.ai.AiClient
 import com.velodl.app.ai.AiProvider
 import com.velodl.app.data.AppSettings
 import com.velodl.app.data.AudioContainer
+import com.velodl.app.data.DownloadEngine
 import com.velodl.app.data.QualityPreset
 import com.velodl.app.data.ThemeMode
 import com.velodl.app.data.VideoContainer
@@ -237,7 +238,7 @@ fun SettingsScreen(
                     SettingsNavRow(
                         icon = AppIcons.Browser,
                         title = "المحرك والمواقع",
-                        summary = "حجب الإعلانات ${if (settings.adBlockEnabled) "✓" else "✕"} • ${settings.youtubeClient.label}",
+                        summary = "${settings.downloadEngine.shortLabel} • حجب الإعلانات ${if (settings.adBlockEnabled) "✓" else "✕"} • ${settings.youtubeClient.label}",
                         onClick = { currentPage = SettingsPage.ENGINE }
                     )
                     SettingsDivider()
@@ -298,6 +299,32 @@ fun SettingsScreen(
                         subtitle = "إيقاف تلقائي عند استخدام بيانات الهاتف",
                         checked = settings.wifiOnly,
                         onCheckedChange = viewModel::updateWifiOnly
+                    )
+                    SettingsDivider()
+                    val isIgnoringBattery = remember(currentPage) {
+                        runCatching {
+                            val pm = context.getSystemService(android.os.PowerManager::class.java)
+                            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                        }.getOrDefault(false)
+                    }
+                    SettingsActionRow(
+                        icon = AppIcons.Shield,
+                        title = "استثناء البطارية (التحميل في الخلفية)",
+                        subtitle = if (isIgnoringBattery) "مفعّل ✓ — لن يُقتل التحميل عند إطفاء الشاشة"
+                        else "اضغط للسماح بالتحميل المستمر في الخلفية بدون انقطاع",
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(
+                                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                                context.startActivity(intent)
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                }
+                            }
+                        }
                     )
                     SettingsDivider()
                     Column(
@@ -522,6 +549,21 @@ fun SettingsScreen(
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(14.dp)
                             ) { Text("Nightly") }
+                        }
+                        Text("محرّك التحميل (التبديل بين aria2c و yt-dlp)", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = "aria2c يستخدم حتى 16 اتصالاً متوازياً للسرعة القصوى، ويتحول تلقائياً إلى yt-dlp عند الحاجة.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            DownloadEngine.entries.forEach { eng ->
+                                FilterChip(
+                                    selected = settings.downloadEngine == eng,
+                                    onClick = { viewModel.updateDownloadEngine(eng) },
+                                    label = { Text(eng.label, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
                         }
                         Text("وضع توافق يوتيوب", style = MaterialTheme.typography.labelMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

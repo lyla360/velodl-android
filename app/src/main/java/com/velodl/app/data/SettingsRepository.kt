@@ -38,6 +38,7 @@ class SettingsRepository(private val context: Context) {
         val MAX_CONCURRENT_DOWNLOADS = intPreferencesKey("max_concurrent_downloads")
         val CONCURRENT_FRAGMENTS = intPreferencesKey("concurrent_fragments")
         val YOUTUBE_CLIENT = stringPreferencesKey("youtube_client")
+        val DOWNLOAD_ENGINE = stringPreferencesKey("download_engine")
         val COOKIES = stringPreferencesKey("cookies")
         val CLIPBOARD_LINK_DETECTION = booleanPreferencesKey("clipboard_link_detection")
         val PREVENT_REDOWNLOAD = booleanPreferencesKey("prevent_redownload")
@@ -101,6 +102,9 @@ class SettingsRepository(private val context: Context) {
             youtubeClient = prefs[Keys.YOUTUBE_CLIENT]?.let {
                 runCatching { YouTubeClientMode.valueOf(it) }.getOrNull()
             } ?: YouTubeClientMode.AUTO,
+            downloadEngine = prefs[Keys.DOWNLOAD_ENGINE]?.let {
+                runCatching { DownloadEngine.valueOf(it) }.getOrNull()
+            } ?: DownloadEngine.ARIA2C,
             cookiesContent = prefs[Keys.COOKIES] ?: "",
             clipboardLinkDetection = prefs[Keys.CLIPBOARD_LINK_DETECTION] ?: true,
             preventRedownload = prefs[Keys.PREVENT_REDOWNLOAD] ?: true,
@@ -209,6 +213,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateYoutubeClient(mode: YouTubeClientMode) {
         context.dataStore.edit { it[Keys.YOUTUBE_CLIENT] = mode.name }
+    }
+
+    suspend fun updateDownloadEngine(engine: DownloadEngine) {
+        context.dataStore.edit { it[Keys.DOWNLOAD_ENGINE] = engine.name }
     }
 
     suspend fun updateCookies(content: String) {

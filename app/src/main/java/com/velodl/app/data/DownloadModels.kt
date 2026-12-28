@@ -43,6 +43,12 @@ enum class YouTubeClientMode(val label: String, val argValue: String?) {
 }
 
 @Serializable
+enum class DownloadEngine(val label: String, val shortLabel: String) {
+    YTDLP("yt-dlp المدمج (أعلى توافق)", "yt-dlp"),
+    ARIA2C("aria2c السريع (16 اتصالاً)", "aria2c")
+}
+
+@Serializable
 enum class ThemeMode(val label: String) {
     DARK("زجاجي داكن"),
     LIGHT("زجاجي فاتح"),
@@ -174,6 +180,7 @@ data class DownloadConfig(
     val downloadPlaylist: Boolean = false,
     val concurrentFragments: Int = 4,
     val youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO,
+    val downloadEngine: DownloadEngine = DownloadEngine.ARIA2C,
     val customArgs: String = "",
     val preventRedownload: Boolean = true,
     val organizeByChannel: Boolean = true,
@@ -225,6 +232,7 @@ data class AppSettings(
     val maxConcurrentDownloads: Int = 6,
     val concurrentFragments: Int = 4,
     val youtubeClient: YouTubeClientMode = YouTubeClientMode.AUTO,
+    val downloadEngine: DownloadEngine = DownloadEngine.ARIA2C,
     val cookiesContent: String = "",
     val clipboardLinkDetection: Boolean = true,
     val preventRedownload: Boolean = true,

@@ -19,6 +19,7 @@ import com.velodl.app.ai.LibraryMoveProposal
 import com.velodl.app.data.AppSettings
 import com.velodl.app.data.AudioContainer
 import com.velodl.app.data.DownloadConfig
+import com.velodl.app.data.DownloadEngine
 import com.velodl.app.data.DownloadStatus
 import com.velodl.app.data.DownloadTask
 import com.velodl.app.data.MediaPreview
@@ -903,6 +904,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateMaxConcurrentDownloads(c: Int) = viewModelScope.launch { settingsRepo.updateMaxConcurrentDownloads(c) }
     fun updateConcurrentFragments(c: Int) = viewModelScope.launch { settingsRepo.updateConcurrentFragments(c) }
     fun updateYoutubeClient(m: YouTubeClientMode) = viewModelScope.launch { settingsRepo.updateYoutubeClient(m) }
+    fun updateDownloadEngine(e: DownloadEngine) = viewModelScope.launch { settingsRepo.updateDownloadEngine(e) }
     fun updateClipboardLinkDetection(e: Boolean) = viewModelScope.launch { settingsRepo.updateClipboardLinkDetection(e) }
     fun updatePreventRedownload(e: Boolean) = viewModelScope.launch { settingsRepo.updatePreventRedownload(e) }
     fun updateOrganizeByChannel(e: Boolean) = viewModelScope.launch { settingsRepo.updateOrganizeByChannel(e) }
