@@ -1,7 +1,13 @@
 package com.velodl.app.ai
 
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
 
 data class AiSearchResult(
@@ -67,6 +73,7 @@ data class LibraryMoveProposal(
  */
 object AiActionParser {
 
+    private val json = Json { ignoreUnknownKeys = true }
     private val urlRegex = Regex("""https?://\S+""")
 
     fun parseChatIntent(rawAiText: String, userMessage: String): AiChatIntent {
@@ -81,15 +88,15 @@ object AiActionParser {
             }
         }
 
-        val action = jsonObj.optString("action", "reply").lowercase()
-        val reply = jsonObj.optString("reply", "").trim()
-        val audioOnly = jsonObj.optBoolean("audio_only", false)
-        val withSubtitles = jsonObj.optBoolean("subtitles", false)
-        val qualityRaw = jsonObj.optInt("max_height", 0).takeIf { it in 240..2160 }
+        val action = jsonObj.str("action", "reply").lowercase()
+        val reply = jsonObj.str("reply", "").trim()
+        val audioOnly = jsonObj["audio_only"]?.jsonPrimitive?.booleanOrNull ?: false
+        val withSubtitles = jsonObj["subtitles"]?.jsonPrimitive?.booleanOrNull ?: false
+        val qualityRaw = jsonObj["max_height"]?.jsonPrimitive?.intOrNull?.takeIf { it in 240..2160 }
 
         return when (action) {
             "search", "search_video", "search_videos" -> {
-                val query = jsonObj.optString("query", "").trim()
+                val query = jsonObj.str("query", "").trim()
                 if (query.isNotBlank()) {
                     AiChatIntent.Search(
                         query = query,
@@ -103,7 +110,7 @@ object AiActionParser {
                 }
             }
             "download", "download_video" -> {
-                val url = jsonObj.optString("url", "").trim().ifBlank { userUrl.orEmpty() }
+                val url = jsonObj.str("url", "").trim().ifBlank { userUrl.orEmpty() }
                 if (url.startsWith("http", ignoreCase = true)) {
                     AiChatIntent.DirectDownload(
                         url = url,
@@ -125,11 +132,11 @@ object AiActionParser {
 
     fun parseSmartRenamePlan(rawAiText: String, fallbackName: String): SmartRenamePlan? {
         val obj = extractJsonObject(rawAiText) ?: return null
-        val folder = sanitizeSegment(obj.optString("folder", ""))
-        val name = sanitizeSegment(obj.optString("filename", obj.optString("name", "")))
+        val folder = sanitizeSegment(obj.str("folder", ""))
+        val name = sanitizeSegment(obj.str("filename", obj.str("name", "")))
             .replace(Regex("""(?i)\.(mp4|mkv|webm|mp3|m4a|opus|flac|mov)$"""), "")
             .trim()
-        val reason = obj.optString("reason", "").trim()
+        val reason = obj.str("reason", "").trim()
         if (folder.isBlank() && name.isBlank()) return null
         return SmartRenamePlan(
             folderName = folder,
@@ -144,18 +151,17 @@ object AiActionParser {
         val end = cleaned.lastIndexOf(']')
         if (start == -1 || end <= start) return emptyMap()
         return runCatching {
-            val arr = JSONArray(cleaned.substring(start, end + 1))
+            val arr = json.parseToJsonElement(cleaned.substring(start, end + 1)) as? JsonArray ?: return@runCatching emptyMap()
             buildMap {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val idx = obj.optInt("id", -1)
-                    if (idx < 0) continue
-                    val folder = sanitizeSegment(obj.optString("folder", ""))
-                    val name = sanitizeSegment(obj.optString("name", ""))
+                for (el in arr) {
+                    val obj = el as? JsonObject ?: continue
+                    val idx = obj["id"]?.jsonPrimitive?.intOrNull ?: continue
+                    val folder = sanitizeSegment(obj.str("folder", ""))
+                    val name = sanitizeSegment(obj.str("name", ""))
                         .replace(Regex("""(?i)\.(mp4|mkv|webm|mp3|m4a|opus|flac|mov)$"""), "")
                         .trim()
                     if (folder.isNotBlank() || name.isNotBlank()) {
-                        put(idx, SmartRenamePlan(folder, name, obj.optString("reason", "")))
+                        put(idx, SmartRenamePlan(folder, name, obj.str("reason", "")))
                     }
                 }
             }
@@ -168,11 +174,14 @@ object AiActionParser {
             .trim(' ', '.', '-', '_')
             .take(80)
 
-    private fun extractJsonObject(raw: String): JSONObject? {
+    private fun extractJsonObject(raw: String): JsonObject? {
         val cleaned = SrtProcessor.stripCodeFences(raw).trim()
         val start = cleaned.indexOf('{')
         val end = cleaned.lastIndexOf('}')
         if (start == -1 || end <= start) return null
-        return runCatching { JSONObject(cleaned.substring(start, end + 1)) }.getOrNull()
+        return runCatching { json.parseToJsonElement(cleaned.substring(start, end + 1)) as? JsonObject }.getOrNull()
     }
+
+    private fun JsonObject.str(key: String, fallback: String): String =
+        runCatching { this[key]?.jsonPrimitive?.content }.getOrNull() ?: fallback
 }
