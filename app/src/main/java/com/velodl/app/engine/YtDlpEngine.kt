@@ -489,6 +489,7 @@ class YtDlpEngine(private val context: Context) {
         smartOrganizer: (suspend (rawFileName: String, url: String) -> SmartRenamePlan?)? = null,
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Result<ExportedMedia> {
+        val recentLogs = ArrayDeque<String>(24)
         return try {
             val mergedCookies = BrowserCookieBridge.buildMergedCookies(
                 config.url,
@@ -547,7 +548,11 @@ class YtDlpEngine(private val context: Context) {
                 })
             Result.success(exported)
         } catch (t: Throwable) {
-            Result.failure(t)
+            if (t is CancellationException || t is AlreadyDownloadedException) {
+                Result.failure(t)
+            } else {
+                Result.failure(RuntimeException(formatDiagnosticError(t, recentLogs), t))
+            }
         }
     }
 
