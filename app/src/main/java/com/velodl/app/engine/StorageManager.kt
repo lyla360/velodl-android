@@ -31,19 +31,30 @@ object StorageManager {
         val size: Long
     )
 
-    fun getStats(context: Context): StorageStats {
-        val library = listLibrary(context)
+    fun getStats(context: Context, libraryTreeUri: String = ""): StorageStats {
+        val fromDownloads = LocalLibrary.scanDownloadFolder(context)
+        val fromPicked = if (libraryTreeUri.isNotBlank()) {
+            LocalLibrary.scanPickedFolder(context, libraryTreeUri)
+        } else {
+            emptyList()
+        }
+        val merged = LocalLibrary.mergeLibrary(fromDownloads, fromPicked)
         val stagingFiles = stagingDir(context).walkTopDown()
             .filter { it.isFile }
             .toList()
-        val duplicates = findDuplicateEntries(library)
+        val duplicates = merged
+            .filter { it.sizeBytes > 0L }
+            .groupBy { it.name.trim().lowercase() to it.sizeBytes }
+            .values
+            .filter { it.size > 1 }
+            .flatMap { it.drop(1) }
         return StorageStats(
-            libraryBytes = library.sumOf { it.size },
-            libraryFileCount = library.size,
+            libraryBytes = merged.sumOf { it.sizeBytes },
+            libraryFileCount = merged.size,
             stagingBytes = stagingFiles.sumOf { it.length() },
             stagingFileCount = stagingFiles.size,
             duplicateCount = duplicates.size,
-            duplicateBytes = duplicates.sumOf { it.size }
+            duplicateBytes = duplicates.sumOf { it.sizeBytes }
         )
     }
 

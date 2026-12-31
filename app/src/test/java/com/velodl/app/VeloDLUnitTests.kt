@@ -5,6 +5,8 @@ import com.velodl.app.ai.AiChatIntent
 import com.velodl.app.ai.AiClient
 import com.velodl.app.ai.SrtProcessor
 import com.velodl.app.engine.AppUpdater
+import com.velodl.app.engine.WebSearchClient
+import com.velodl.app.engine.YouTubeRssParser
 import com.velodl.app.player.PlayerQueueLogic
 import com.velodl.app.player.SeekAccumulator
 import com.velodl.app.ui.components.formatBytes
@@ -189,5 +191,84 @@ class AiActionParserTest {
         assertTrue(AiClient.isFreeOpenAiModel("deepseek/deepseek-r1", "0", "0"))
         assertTrue(AiClient.isFreeOpenAiModel("big-pickle"))
         assertFalse(AiClient.isFreeOpenAiModel("openai/gpt-4o", "0.0000025", "0.00001"))
+    }
+
+    @Test
+    fun parseChatIntent_translateFallbackEvenIfModelRefuses() {
+        val refused = """{"action":"reply","reply":"ميزة ترجمة العناوين التلقائية غير متوفرة حالياً"}"""
+        val intent = AiActionParser.parseChatIntent(refused, "ترجم العناوين الصينية الى العربي")
+        assertTrue(intent is AiChatIntent.TranslateLibrary)
+        assertEquals("chinese", (intent as AiChatIntent.TranslateLibrary).scope)
+    }
+
+    @Test
+    fun parseChatIntent_undoAndWebSearchAndFollow() {
+        val undoIntent = AiActionParser.parseChatIntent("لا أدري", "تراجع عن آخر تعديل")
+        assertTrue(undoIntent is AiChatIntent.UndoLastAction)
+
+        val webRaw = """{"action":"web_search","query":"kotlin coroutines","reply":"سأبحث في الويب"}"""
+        val webIntent = AiActionParser.parseChatIntent(webRaw, "ابحث في النت")
+        assertTrue(webIntent is AiChatIntent.WebSearch)
+        assertEquals("kotlin coroutines", (webIntent as AiChatIntent.WebSearch).query)
+
+        val followRaw = """{"action":"follow_channel","target":"@MangaEraClub","auto_download":true,"reply":"تم"}"""
+        val followIntent = AiActionParser.parseChatIntent(followRaw, "تابع القناة")
+        assertTrue(followIntent is AiChatIntent.FollowChannel)
+        assertTrue((followIntent as AiChatIntent.FollowChannel).autoDownloadOnWifi)
+    }
+
+    @Test
+    fun parseBatchTranslations_stripsEmojiAndNormalizesSeasons() {
+        val raw = """[{"id":0,"ar":"✨ جيش الحدود - 第04季"}]"""
+        val map = AiActionParser.parseBatchTranslations(raw)
+        assertEquals("جيش الحدود - الموسم 04", map[0])
+    }
+
+    @Test
+    fun srtProcessor_foreignScriptAndSeasonAndNaturalSort() {
+        assertTrue(SrtProcessor.hasForeignScript("乱世边军：儒骨人屠 - 第04季.mp4"))
+        assertFalse(SrtProcessor.hasForeignScript("موسى - عادل وان.mp4"))
+        assertEquals("乱世边军：儒骨人屠 - الموسم 04", SrtProcessor.normalizeSeasonLabels("乱世边军：儒骨人屠 - 第04季"))
+        assertTrue(
+            SrtProcessor.naturalSortKey("الموسم 2") < SrtProcessor.naturalSortKey("الموسم 10")
+        )
+    }
+
+    @Test
+    fun youTubeRssParser_extractsChannelIdAndEntries() {
+        val sampleXml = """
+            <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/">
+              <author><name>Ling Shan Studio</name></author>
+              <entry>
+                <yt:videoId>abc123XYZ00</yt:videoId>
+                <title>Episode 07 &amp; Finale</title>
+                <link rel="alternate" href="https://www.youtube.com/watch?v=abc123XYZ00"/>
+                <published>2026-12-30T10:00:00+00:00</published>
+                <media:thumbnail url="https://i.ytimg.com/vi/abc123XYZ00/hqdefault.jpg"/>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val entries = YouTubeRssParser.parseAtomFeed(sampleXml)
+        assertEquals(1, entries.size)
+        assertEquals("abc123XYZ00", entries[0].videoId)
+        assertEquals("Episode 07 & Finale", entries[0].title)
+        assertEquals("Ling Shan Studio", entries[0].channelName)
+        assertEquals(
+            "UC1234567890abcdefghij",
+            YouTubeRssParser.extractChannelIdFromHtmlOrUrl("https://www.youtube.com/channel/UC1234567890abcdefghij")
+        )
+    }
+
+    @Test
+    fun webSearchParser_unwrapsDuckDuckGoLinks() {
+        val html = """
+            <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fvideo">Example <b>Title</b></a>
+            <a class="result__snippet">Sample <b>snippet</b> text</a>
+        """.trimIndent()
+        val results = WebSearchClient.parseDuckDuckGoHtml(html, 5)
+        assertEquals(1, results.size)
+        assertEquals("https://example.com/video", results[0].url)
+        assertEquals("Example Title", results[0].title)
+        assertEquals("Sample snippet text", results[0].snippet)
     }
 }

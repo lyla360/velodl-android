@@ -283,6 +283,7 @@ private fun VeloDLRootScreen(
     val appUpdate by viewModel.appUpdate.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val isChatBusy by viewModel.isChatBusy.collectAsStateWithLifecycle()
+    val undoHistory by viewModel.undoHistory.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
@@ -629,19 +630,42 @@ private fun VeloDLRootScreen(
         onDismiss = { showVaultSheet = false }
     )
 
-    // AI Assistant Chat Sheet (search YouTube, auto-download, organize library)
+    // AI Assistant Chat Sheet (full agent with translate, physical rename, web/YouTube search, follow channels, undo)
     AiChatSheet(
         isOpen = showAiChatSheet,
         messages = chatMessages,
         isBusy = isChatBusy,
         autoDownload = settings.aiChatAutoDownload,
+        hasUndo = undoHistory.isNotEmpty(),
         onToggleAutoDownload = viewModel::updateAiChatAutoDownload,
         onSendMessage = viewModel::sendAiChatMessage,
-        onDownloadResult = { res ->
-            viewModel.downloadSearchResult(res)
+        onDownloadResult = { res, audioOnly ->
+            viewModel.downloadSearchResult(res, audioOnly = audioOnly)
             showAiChatSheet = false
             selectedTab = 1
         },
+        onDownloadUrl = { url, title ->
+            viewModel.downloadSearchResult(
+                com.velodl.app.ai.AiSearchResult(title = title, url = url),
+                audioOnly = false
+            )
+            showAiChatSheet = false
+            selectedTab = 1
+        },
+        onFollowChannel = { url, name ->
+            viewModel.subscribeChannelByUrlOrName(url, fallbackName = name)
+        },
+        onPlayLocalFile = { file ->
+            showAiChatSheet = false
+            if (file.isAudio) {
+                viewModel.playInMiniPlayer(file.uriString, null, file.displayTitle)
+            } else {
+                VideoPlayerActivity.launch(context, file.uriString, null, file.displayTitle)
+            }
+        },
+        onConfirmPendingAction = viewModel::confirmPendingChatAction,
+        onDismissPendingAction = viewModel::dismissPendingChatAction,
+        onUndo = viewModel::undoLastRenameBatch,
         onTriggerOrganize = {
             showAiChatSheet = false
             selectedTab = 1

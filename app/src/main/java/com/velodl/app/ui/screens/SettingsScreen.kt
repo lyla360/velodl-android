@@ -641,7 +641,7 @@ fun SettingsScreen(
                         onCheckedChange = viewModel::updateOrganizeByChannel
                     )
                     SettingsDivider()
-                    StoragePanel()
+                    StoragePanel(libraryTreeUri = settings.libraryTreeUri)
                 }
             }
 
@@ -1103,6 +1103,34 @@ private fun AiSettingsSection(
         )
         SettingsDivider()
         SettingsToggleRow(
+            icon = AppIcons.Folder,
+            title = "تغيير أسماء الملفات فعلياً على الجهاز",
+            subtitle = "تطبيق الترجمة والترتيب داخل Downloads/VeloDL مع نقل .srt وإمكانية التراجع",
+            checked = settings.aiPhysicalRenameOnDisk,
+            onCheckedChange = viewModel::updateAiPhysicalRenameOnDisk
+        )
+        SettingsDivider()
+        SettingsToggleRow(
+            icon = AppIcons.Shield,
+            title = "إشعارات القنوات على Wi-Fi فقط",
+            subtitle = "فحص خفيف عبر RSS كل ${if (settings.channelCheckHours <= 0) "مطفأ" else "${settings.channelCheckHours} ساعة"}",
+            checked = settings.channelCheckWifiOnly,
+            onCheckedChange = viewModel::updateChannelCheckWifiOnly
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(0 to "إيقاف", 3 to "3 س", 6 to "6 س", 12 to "12 س", 24 to "يومياً").forEach { (hours, label) ->
+                FilterChip(
+                    selected = settings.channelCheckHours == hours,
+                    onClick = { viewModel.updateChannelCheckHours(hours) },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                )
+            }
+        }
+        SettingsDivider()
+        SettingsToggleRow(
             icon = AppIcons.Video,
             title = "ترجمة ملفات SRT للعربية تلقائياً",
             subtitle = "تحفظ كـ .ar.srt وتعمل داخل المشغّل",
@@ -1285,7 +1313,7 @@ private fun storageSizeText(bytes: Long): String =
     if (bytes <= 0L) "0 بايت" else formatBytes(bytes)
 
 @Composable
-private fun StoragePanel() {
+private fun StoragePanel(libraryTreeUri: String = "") {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var stats by remember { mutableStateOf<StorageStats?>(null) }
@@ -1296,12 +1324,12 @@ private fun StoragePanel() {
     fun refresh() {
         scope.launch {
             busy = true
-            stats = withContext(Dispatchers.IO) { StorageManager.getStats(context) }
+            stats = withContext(Dispatchers.IO) { StorageManager.getStats(context, libraryTreeUri) }
             busy = false
         }
     }
 
-    LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(libraryTreeUri) { refresh() }
 
     Column(
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1363,7 +1391,7 @@ private fun StoragePanel() {
                     scope.launch {
                         busy = true
                         val freed = withContext(Dispatchers.IO) { StorageManager.cleanStaging(context) }
-                        stats = withContext(Dispatchers.IO) { StorageManager.getStats(context) }
+                        stats = withContext(Dispatchers.IO) { StorageManager.getStats(context, libraryTreeUri) }
                         busy = false
                         statusText = if (freed > 0L) "تم تنظيف الملفات المؤقتة وتحرير ${storageSizeText(freed)}"
                         else "لا توجد ملفات مؤقتة متبقية"
@@ -1409,7 +1437,7 @@ private fun StoragePanel() {
                         scope.launch {
                             busy = true
                             val (deleted, freed) = withContext(Dispatchers.IO) { StorageManager.deleteDuplicates(context) }
-                            stats = withContext(Dispatchers.IO) { StorageManager.getStats(context) }
+                            stats = withContext(Dispatchers.IO) { StorageManager.getStats(context, libraryTreeUri) }
                             busy = false
                             statusText = if (deleted > 0) "تم حذف $deleted ملف مكرر وتحرير ${storageSizeText(freed)}"
                             else "تعذر حذف المكررات"

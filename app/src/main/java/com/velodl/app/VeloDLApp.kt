@@ -8,10 +8,14 @@ import com.velodl.app.ai.AiClient
 import com.velodl.app.ai.AiKeyStore
 import com.velodl.app.ai.AiMediaService
 import com.velodl.app.ai.AiMetadataStore
+import com.velodl.app.ai.AiUndoAndRulesStore
 import com.velodl.app.data.HistoryRepository
 import com.velodl.app.data.SettingsRepository
 import com.velodl.app.engine.AudioPlayerController
+import com.velodl.app.engine.ChannelSubscriptionManager
 import com.velodl.app.engine.DownloadManager
+import com.velodl.app.engine.LocalLibrary
+import com.velodl.app.engine.LocalMediaItem
 import com.velodl.app.engine.YtDlpEngine
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +57,12 @@ class VeloDLApp : Application() {
     lateinit var aiMetadataStore: AiMetadataStore
         private set
 
+    lateinit var aiUndoAndRulesStore: AiUndoAndRulesStore
+        private set
+
+    lateinit var channelSubscriptionManager: ChannelSubscriptionManager
+        private set
+
     lateinit var aiClient: AiClient
         private set
 
@@ -79,6 +89,8 @@ class VeloDLApp : Application() {
 
         aiKeyStore = AiKeyStore(this)
         aiMetadataStore = AiMetadataStore(this)
+        aiUndoAndRulesStore = AiUndoAndRulesStore(this)
+        channelSubscriptionManager = ChannelSubscriptionManager(this)
         aiClient = AiClient(
             keyStore = aiKeyStore,
             onUsage = { reqs, tokens -> aiMetadataStore.recordUsage(reqs, tokens) }
@@ -87,13 +99,31 @@ class VeloDLApp : Application() {
             context = this,
             keyStore = aiKeyStore,
             client = aiClient,
-            metadataStore = aiMetadataStore
+            metadataStore = aiMetadataStore,
+            rulesStore = aiUndoAndRulesStore
         )
 
         downloadManager.onMediaCompleted = { mediaKey, title, uri, filePath ->
             appScope.launch {
                 val fresh = runCatching { settingsRepository.settingsFlow.first() }.getOrNull() ?: return@launch
                 aiMediaService.onDownloadCompleted(mediaKey, title, uri, filePath, fresh)
+                if (fresh.aiAutoTranslateTitles && fresh.aiPhysicalRenameOnDisk && uri != null) {
+                    val ar = aiMetadataStore.getArabicTitle(mediaKey)
+                    if (!ar.isNullOrBlank()) {
+                        val ext = (filePath ?: title).substringAfterLast('.', "mp4").take(6)
+                        val fakeItem = LocalMediaItem(
+                            uriString = uri.toString(),
+                            name = (filePath ?: "$title.$ext").substringAfterLast('/'),
+                            mimeType = if (ext in setOf("mp3", "m4a", "opus", "flac")) "audio/$ext" else "video/$ext",
+                            sizeBytes = 0L,
+                            modifiedAt = System.currentTimeMillis()
+                        )
+                        val res = LocalLibrary.renameItemDetailed(this@VeloDLApp, fakeItem, ar)
+                        if (res.success && res.newUriString.isNotBlank() && res.newUriString != uri.toString()) {
+                            aiMetadataStore.migrateKey(uri.toString(), res.newUriString, fakeItem.name)
+                        }
+                    }
+                }
             }
         }
         downloadManager.smartOrganizer = { rawFileName, url, uploader ->
@@ -104,6 +134,14 @@ class VeloDLApp : Application() {
         }
 
         appScope.launch {
+            val fresh = runCatching { settingsRepository.settingsFlow.first() }.getOrNull()
+            if (fresh != null) {
+                ChannelSubscriptionManager.schedulePeriodicCheck(
+                    this@VeloDLApp,
+                    fresh.channelCheckHours,
+                    fresh.channelCheckWifiOnly
+                )
+            }
             ytDlpEngine.init()
         }
     }

@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -157,7 +158,9 @@ fun DownloadsScreen(
     var groupByFolder by remember { mutableStateOf(false) }
     var menuItem by remember { mutableStateOf<LocalMediaItem?>(null) }
     var renameTarget by remember { mutableStateOf<LocalMediaItem?>(null) }
+    var moveTarget by remember { mutableStateOf<LocalMediaItem?>(null) }
     var deleteTarget by remember { mutableStateOf<LocalMediaItem?>(null) }
+    var showChannelsDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val localLibrary by viewModel.localLibrary.collectAsState()
@@ -167,6 +170,11 @@ fun DownloadsScreen(
     val isAiBusy by viewModel.isAiBusy.collectAsState()
     val organizeProposals by viewModel.organizeProposals.collectAsState()
     val isOrganizing by viewModel.isOrganizingLibrary.collectAsState()
+    val undoHistory by viewModel.undoHistory.collectAsState()
+    val subscribedChannels by viewModel.subscribedChannels.collectAsState()
+    val newEpisodes by viewModel.newEpisodes.collectAsState()
+    val isCheckingChannels by viewModel.isCheckingChannels.collectAsState()
+    val unreadEpisodesCount = remember(newEpisodes) { newEpisodes.count { !it.isRead } }
     val playerPrefs = remember { context.getSharedPreferences("velodl_player_prefs", Context.MODE_PRIVATE) }
 
     val activeDownloadCount = remember(tasks) {
@@ -223,15 +231,22 @@ fun DownloadsScreen(
         }
     }
 
-    // Pick a folder once; the permission is kept, so its clips stay in the library.
+    // Pick a folder once; request BOTH read & write persistable permissions so rename/move/delete work!
     val pickFolderLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
+            }.onFailure {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
             }
             viewModel.setLibraryTreeUri(uri.toString())
         }
@@ -273,7 +288,8 @@ fun DownloadsScreen(
         when (librarySort) {
             LibrarySort.NEWEST -> byQuery.sortedByDescending { it.modifiedAt }
             LibrarySort.NAME -> byQuery.sortedBy {
-                (aiMetadata[it.uriString]?.arabicTitle?.takeIf { t -> t.isNotBlank() } ?: it.name).lowercase()
+                val t = aiMetadata[it.uriString]?.arabicTitle?.takeIf { s -> s.isNotBlank() } ?: it.name
+                SrtProcessor.naturalSortKey(SrtProcessor.normalizeSeasonLabels(t))
             }
             LibrarySort.SIZE -> byQuery.sortedByDescending { it.sizeBytes }
         }
@@ -537,12 +553,32 @@ fun DownloadsScreen(
                 AssistChip(
                     onClick = {
                         viewModel.translateBatchTitlesWithAi(
-                            visibleLibrary.map { it.uriString to it.name }
+                            visibleLibrary.map { it.uriString to it.name },
+                            onlyForeign = true
                         )
                     },
                     enabled = !isAiBusy && visibleLibrary.isNotEmpty(),
-                    label = { Text(if (isAiBusy) "جاري…" else "✨ ترجمة", style = MaterialTheme.typography.labelMedium, color = VeloGold) }
+                    label = { Text(if (isAiBusy) "جاري…" else "✨ ترجمة الأجنبية", style = MaterialTheme.typography.labelMedium, color = VeloGold) }
                 )
+                AssistChip(
+                    onClick = {
+                        showChannelsDialog = true
+                        viewModel.markAllEpisodesRead()
+                    },
+                    label = {
+                        Text(
+                            if (unreadEpisodesCount > 0) "🔔 الجديد ($unreadEpisodesCount)" else "🔔 القنوات",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (unreadEpisodesCount > 0) VeloGold else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                )
+                if (undoHistory.isNotEmpty()) {
+                    AssistChip(
+                        onClick = { viewModel.undoLastRenameBatch() },
+                        label = { Text("↩️ تراجع", style = MaterialTheme.typography.labelMedium, color = VeloGold) }
+                    )
+                }
             }
         }
 
@@ -766,7 +802,8 @@ fun DownloadsScreen(
                         }) { Text("✨ ترجمة SRT للعربية", color = VeloGold) }
                     }
                     TextButton(onClick = { menuItem = null; shareLocalItem(context, item) { viewModel.showMessage(it) } }) { Text("مشاركة") }
-                    TextButton(onClick = { menuItem = null; renameTarget = item }) { Text("إعادة تسمية") }
+                    TextButton(onClick = { menuItem = null; renameTarget = item }) { Text("إعادة تسمية (على الجهاز)") }
+                    TextButton(onClick = { menuItem = null; moveTarget = item }) { Text("نقل إلى مجلد") }
                     TextButton(onClick = { menuItem = null; deleteTarget = item }) {
                         Text("حذف من الهاتف", color = MaterialTheme.colorScheme.error)
                     }
@@ -796,19 +833,187 @@ fun DownloadsScreen(
             confirmButton = {
                 Button(onClick = {
                     renameTarget = null
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) {
-                            LocalLibrary.renameItem(context, item, draft)
-                        }
-                        viewModel.showMessage(
-                            if (ok) "تمت إعادة التسمية" else "تعذر إعادة التسمية — الملف محمي أو الاسم مستعمل"
-                        )
-                        if (ok) viewModel.refreshLocalLibrary()
-                    }
+                    val currentFolder = item.folderLabel.substringAfterLast('/').takeUnless { it.equals("VeloDL", true) }.orEmpty()
+                    viewModel.moveLibraryItemManual(item, currentFolder, draft)
                 }) { Text("حفظ الاسم") }
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    moveTarget?.let { item ->
+        val existingFolders = remember(localLibrary) { LocalLibrary.listSubFolders(localLibrary) }
+        var folderDraft by remember(item.uriString) {
+            mutableStateOf(item.folderLabel.substringAfterLast('/').takeUnless { it.equals("VeloDL", true) }.orEmpty())
+        }
+        AlertDialog(
+            onDismissRequest = { moveTarget = null },
+            title = { Text("نقل إلى مجلد داخل VeloDL") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = folderDraft,
+                        onValueChange = { folderDraft = it },
+                        label = { Text("اسم المجلد (جديد أو موجود)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    if (existingFolders.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            existingFolders.forEach { f ->
+                                AssistChip(
+                                    onClick = { folderDraft = f },
+                                    label = { Text(f, style = MaterialTheme.typography.labelSmall) }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    moveTarget = null
+                    viewModel.moveLibraryItemManual(item, folderDraft.trim(), item.name)
+                }) { Text("نقل الملف") }
+            },
+            dismissButton = {
+                TextButton(onClick = { moveTarget = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    if (showChannelsDialog) {
+        var newChannelInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showChannelsDialog = false },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("القنوات والجديد 🔔", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    TextButton(
+                        onClick = { viewModel.checkNewEpisodesNow() },
+                        enabled = !isCheckingChannels
+                    ) {
+                        Text(if (isCheckingChannels) "يفحص…" else "فحص الآن", color = VeloGold)
+                    }
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newChannelInput,
+                        onValueChange = { newChannelInput = it },
+                        placeholder = { Text("رابط قناة YouTube أو @handle") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Button(
+                        onClick = {
+                            val v = newChannelInput.trim()
+                            if (v.isNotBlank()) {
+                                newChannelInput = ""
+                                viewModel.subscribeChannelByUrlOrName(v)
+                            }
+                        },
+                        enabled = newChannelInput.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("متابعة القناة") }
+
+                    if (newEpisodes.isNotEmpty()) {
+                        Text("أحدث الحلقات:", style = MaterialTheme.typography.labelLarge, color = VeloGold)
+                        newEpisodes.take(8).forEach { ep ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = ep.arabicTitle.ifBlank { ep.title },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(ep.channelName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Row {
+                                            TextButton(onClick = { viewModel.downloadNewEpisode(ep, audioOnly = false) }) {
+                                                Text("فيديو", color = VeloGold)
+                                            }
+                                            TextButton(onClick = { viewModel.downloadNewEpisode(ep, audioOnly = true) }) {
+                                                Text("MP3")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (subscribedChannels.isNotEmpty()) {
+                        Text("القنوات المتابَعة (${subscribedChannels.size}):", style = MaterialTheme.typography.labelLarge, color = VeloGold)
+                        subscribedChannels.forEach { sub ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(sub.name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            if (sub.autoDownloadOnWifi) "تحميل تلقائي Wi-Fi" else "إشعار فقط",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    TextButton(onClick = { viewModel.toggleChannelAutoDownload(sub.channelId, !sub.autoDownloadOnWifi) }) {
+                                        Text(if (sub.autoDownloadOnWifi) "يدوي" else "تلقائي", color = VeloGold)
+                                    }
+                                    IconButton(onClick = { viewModel.unsubscribeChannel(sub.channelId) }) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "إلغاء المتابعة", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            "لا توجد قنوات متابَعة بعد — أضف رابط أي قناة YouTube أعلاه أو اطلب من الشات متابعتها.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showChannelsDialog = false }) { Text("إغلاق") }
             }
         )
     }
@@ -1381,7 +1586,11 @@ private fun LocalMediaGridCard(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = if (arabicTitle != null) "✨ $displayTitle" else displayTitle,
+                    text = if (arabicTitle != null) {
+                        "✨ \u2067${SrtProcessor.normalizeSeasonLabels(displayTitle)}\u2069"
+                    } else {
+                        "\u2068${SrtProcessor.normalizeSeasonLabels(displayTitle)}\u2069"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
@@ -1467,7 +1676,11 @@ private fun LocalMediaCard(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = if (arabicTitle != null) "✨ $displayTitle" else displayTitle,
+                    text = if (arabicTitle != null) {
+                        "✨ \u2067${SrtProcessor.normalizeSeasonLabels(displayTitle)}\u2069"
+                    } else {
+                        "\u2068${SrtProcessor.normalizeSeasonLabels(displayTitle)}\u2069"
+                    },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
@@ -1475,7 +1688,7 @@ private fun LocalMediaCard(
                 )
                 if (arabicTitle != null) {
                     Text(
-                        text = item.name,
+                        text = "\u2068${item.name}\u2069",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         maxLines = 1,
@@ -1493,13 +1706,14 @@ private fun LocalMediaCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            AssistChip(
-                onClick = onPlay,
-                label = { Text("تشغيل") },
-                leadingIcon = {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp), tint = VeloGold)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(onClick = onLongPress, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.MoreVert, contentDescription = "خيارات الملف", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
-            )
+                IconButton(onClick = onPlay, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "تشغيل", tint = VeloGold, modifier = Modifier.size(22.dp))
+                }
+            }
         }
     }
 }

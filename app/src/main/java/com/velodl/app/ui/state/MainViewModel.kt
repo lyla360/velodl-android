@@ -11,11 +11,17 @@ import com.velodl.app.BuildConfig
 import com.velodl.app.VeloDLApp
 import com.velodl.app.ai.AiChatIntent
 import com.velodl.app.ai.AiChatMessage
+import com.velodl.app.ai.AiLocalFilePreview
 import com.velodl.app.ai.AiMediaMeta
+import com.velodl.app.ai.AiPendingAction
 import com.velodl.app.ai.AiProvider
 import com.velodl.app.ai.AiSearchResult
 import com.velodl.app.ai.AiUsageStats
 import com.velodl.app.ai.LibraryMoveProposal
+import com.velodl.app.ai.OrganizationRule
+import com.velodl.app.ai.RenameUndoBatch
+import com.velodl.app.ai.RenameUndoEntry
+import com.velodl.app.ai.SrtProcessor
 import com.velodl.app.data.AppSettings
 import com.velodl.app.data.AudioContainer
 import com.velodl.app.data.DownloadConfig
@@ -35,11 +41,15 @@ import com.velodl.app.data.YouTubeClientMode
 import com.velodl.app.engine.AppUpdateInfo
 import com.velodl.app.engine.AppUpdater
 import com.velodl.app.engine.AudioPlayerState
+import com.velodl.app.engine.ChannelSubscriptionManager
 import com.velodl.app.engine.FastPreviewFetcher
 import com.velodl.app.engine.LocalAudioConverter
 import com.velodl.app.engine.LocalLibrary
 import com.velodl.app.engine.LocalMediaItem
+import com.velodl.app.engine.NewEpisodeItem
+import com.velodl.app.engine.SubscribedChannel
 import com.velodl.app.engine.VaultManager
+import com.velodl.app.engine.WebSearchClient
 import com.velodl.app.engine.WhatsAppStatusManager
 import com.velodl.app.engine.YtDlpEngine
 import com.velodl.app.service.FloatingOverlayService
@@ -924,6 +934,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- AI (Gemini & Groq) State & Actions ---
     val aiMetadata: StateFlow<Map<String, AiMediaMeta>> = app.aiMetadataStore.entries
     val aiUsage: StateFlow<AiUsageStats> = app.aiMetadataStore.usage
+    val undoHistory: StateFlow<List<RenameUndoBatch>> = app.aiUndoAndRulesStore.undoHistory
+    val orgRules: StateFlow<List<OrganizationRule>> = app.aiUndoAndRulesStore.rules
+    val subscribedChannels: StateFlow<List<SubscribedChannel>> = app.channelSubscriptionManager.channels
+    val newEpisodes: StateFlow<List<NewEpisodeItem>> = app.channelSubscriptionManager.newEpisodes
+
+    private val _isCheckingChannels = MutableStateFlow(false)
+    val isCheckingChannels: StateFlow<Boolean> = _isCheckingChannels.asStateFlow()
 
     private val _isAiBusy = MutableStateFlow(false)
     val isAiBusy: StateFlow<Boolean> = _isAiBusy.asStateFlow()
@@ -944,7 +961,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         listOf(
             AiChatMessage(
                 isUser = false,
-                text = "أهلاً بك ✨ أنا مساعد VeloDL الذكي. قل لي مثلاً: «ابحث عن شرح Kotlin وحمّله» أو الصق رابطاً مباشراً أو اطلب «رتّب المكتبة»."
+                text = "أهلاً بك ✨ أنا وكيل VeloDL الذكي. أقدر:\n• ترجمة العناوين الصينية/الأجنبية وتغيير أسماء الملفات فعلياً\n• البحث في مكتبتك أو YouTube أو الإنترنت\n• ترتيب ونقل الملفات وإنشاء مجلدات (مع معاينة وتراجع)\n• متابعة قنواتك وإشعارك عند نزول حلقات جديدة"
             )
         )
     )
@@ -1041,6 +1058,156 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateAiChatAutoDownload(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiChatAutoDownload(enabled) }
     fun updateAiFreeModelsOnly(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiFreeModelsOnly(enabled) }
     fun updateAiWifiOnly(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiWifiOnly(enabled) }
+    fun updateAiPhysicalRenameOnDisk(enabled: Boolean) = viewModelScope.launch { settingsRepo.updateAiPhysicalRenameOnDisk(enabled) }
+    fun updateChannelCheckHours(hours: Int) = viewModelScope.launch {
+        settingsRepo.updateChannelCheckHours(hours)
+        ChannelSubscriptionManager.schedulePeriodicCheck(app, hours, settings.value.channelCheckWifiOnly)
+    }
+    fun updateChannelCheckWifiOnly(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.updateChannelCheckWifiOnly(enabled)
+        ChannelSubscriptionManager.schedulePeriodicCheck(app, settings.value.channelCheckHours, enabled)
+    }
+
+    // --- Channel Subscriptions & New Episodes ---
+    fun subscribeChannelByUrlOrName(urlOrHandle: String, fallbackName: String = "", autoDownloadOnWifi: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            emitMessage("جاري متابعة القناة…")
+            val res = app.channelSubscriptionManager.subscribeByUrlOrId(urlOrHandle, fallbackName, autoDownloadOnWifi)
+            res.fold(
+                onSuccess = { sub -> emitMessage("تمت متابعة «${sub.name}» 🔔 ستصلك إشعارات الحلقات الجديدة") },
+                onFailure = { err -> emitMessage(err.message ?: "تعذرت متابعة القناة") }
+            )
+        }
+    }
+
+    fun unsubscribeChannel(channelId: String) {
+        app.channelSubscriptionManager.unsubscribe(channelId)
+        emitMessage("تم إلغاء متابعة القناة")
+    }
+
+    fun toggleChannelAutoDownload(channelId: String, enabled: Boolean) {
+        app.channelSubscriptionManager.toggleChannelAutoDownload(channelId, enabled)
+    }
+
+    fun checkNewEpisodesNow() {
+        if (_isCheckingChannels.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _isCheckingChannels.value = true
+            val res = app.channelSubscriptionManager.checkAllChannels(notify = true)
+            _isCheckingChannels.value = false
+            res.fold(
+                onSuccess = { list ->
+                    emitMessage(
+                        if (list.isEmpty()) "لا توجد حلقات جديدة حالياً"
+                        else "تم العثور على ${list.size} حلقة جديدة 🔔"
+                    )
+                },
+                onFailure = { err -> emitMessage(err.message ?: "تعذر فحص القنوات") }
+            )
+        }
+    }
+
+    fun markAllEpisodesRead() = app.channelSubscriptionManager.markAllEpisodesRead()
+    fun dismissEpisode(videoId: String) = app.channelSubscriptionManager.removeEpisode(videoId)
+
+    fun downloadNewEpisode(ep: NewEpisodeItem, audioOnly: Boolean = false) {
+        enqueueFromAi(
+            AiSearchResult(
+                title = ep.arabicTitle.ifBlank { ep.title },
+                url = ep.url,
+                channel = ep.channelName,
+                thumbnailUrl = ep.thumbnailUrl.ifBlank { null }
+            ),
+            audioOnly = audioOnly,
+            maxHeight = null,
+            withSubtitles = false
+        )
+        emitMessage("تمت إضافة «${ep.arabicTitle.ifBlank { ep.title }.take(34)}» إلى التحميلات ⬇️")
+    }
+
+    fun removeOrganizationRule(id: String) {
+        app.aiUndoAndRulesStore.removeRule(id)
+        emitMessage("تم حذف قاعدة الترتيب")
+    }
+
+    fun createLibraryFolder(folderName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = LocalLibrary.createSubFolder(folderName)
+            emitMessage(if (ok) "تم إنشاء المجلد «$folderName» داخل Downloads/VeloDL" else "تعذر إنشاء المجلد")
+            if (ok) refreshLocalLibrary()
+        }
+    }
+
+    fun moveLibraryItemManual(item: LocalMediaItem, targetFolder: String, newName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val oldFolder = item.folderLabel.substringAfterLast('/').ifBlank { "VeloDL" }
+            val oldAr = app.aiMetadataStore.getArabicTitle(item.uriString).orEmpty()
+            val res = LocalLibrary.moveAndRenameItemDetailed(app, item, targetFolder, newName)
+            if (res.success) {
+                if (res.newUriString.isNotBlank() && res.newUriString != item.uriString) {
+                    app.aiMetadataStore.migrateKey(item.uriString, res.newUriString, item.name)
+                }
+                app.aiUndoAndRulesStore.pushUndoBatch(
+                    label = "نقل/تسمية: ${item.name.take(28)}",
+                    entries = listOf(
+                        RenameUndoEntry(
+                            oldUriString = item.uriString,
+                            newUriString = res.newUriString.ifBlank { item.uriString },
+                            oldName = item.name,
+                            newName = res.newFileName.ifBlank { newName },
+                            oldFolder = oldFolder,
+                            newFolder = res.newFolderLabel.substringAfterLast('/').ifBlank { targetFolder },
+                            oldArabicTitle = oldAr,
+                            srtOldPath = res.srtOldPath,
+                            srtNewPath = res.srtNewPath
+                        )
+                    )
+                )
+                refreshLocalLibrary()
+                emitMessage("تم تحديث موقع واسم الملف ✅")
+            } else {
+                emitMessage("تعذر تعديل الملف — قد يكون محمياً من النظام")
+            }
+        }
+    }
+
+    fun undoLastRenameBatch() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val batch = app.aiUndoAndRulesStore.popLatestUndoBatch()
+            if (batch == null) {
+                emitMessage("لا توجد عمليات سابقة للتراجع عنها")
+                return@launch
+            }
+            var reverted = 0
+            val currentByUri = _localLibrary.value.associateBy { it.uriString }
+            for (e in batch.entries.reversed()) {
+                val targetItem = currentByUri[e.newUriString]
+                    ?: currentByUri[e.oldUriString]
+                    ?: LocalMediaItem(
+                        uriString = e.newUriString,
+                        name = e.newName,
+                        mimeType = "video/mp4",
+                        sizeBytes = 0L,
+                        modifiedAt = System.currentTimeMillis(),
+                        folderLabel = e.newFolder
+                    )
+                val oldFolderArg = if (e.oldFolder.equals("VeloDL", ignoreCase = true)) "" else e.oldFolder
+                val r = LocalLibrary.moveAndRenameItemDetailed(app, targetItem, oldFolderArg, e.oldName)
+                if (r.success) {
+                    reverted += 1
+                    val finalUri = r.newUriString.ifBlank { e.oldUriString }
+                    if (finalUri != targetItem.uriString) {
+                        app.aiMetadataStore.migrateKey(targetItem.uriString, finalUri, e.oldName)
+                    }
+                    if (e.oldArabicTitle.isNotBlank()) {
+                        app.aiMetadataStore.saveTitle(finalUri, e.oldName, e.oldArabicTitle)
+                    }
+                }
+            }
+            refreshLocalLibrary()
+            emitMessage("تم التراجع عن $reverted / ${batch.entries.size} ملف ↩️")
+        }
+    }
     fun resetAiUsage() {
         app.aiMetadataStore.resetUsage()
         emitMessage("تم تصفير عدّاد استخدام الذكاء الاصطناعي")
@@ -1088,77 +1255,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _isChatBusy.value = true
             val fresh = settings.value
+            val library = _localLibrary.value
+            val librarySummary = buildLibrarySummaryForChat(library)
             val historySnapshot = _chatMessages.value
-            val intentRes = app.aiMediaService.chatTurn(historySnapshot, clean, fresh)
+            val intentRes = app.aiMediaService.chatTurn(historySnapshot, clean, fresh, librarySummary)
             intentRes.fold(
-                onSuccess = { intent ->
-                    when (intent) {
-                        is AiChatIntent.Search -> {
-                            _chatMessages.update {
-                                it + AiChatMessage(isUser = false, text = "${intent.reply}\n🔎 «${intent.query}»")
-                            }
-                            val searchRes = engine.searchYouTube(
-                                query = intent.query,
-                                limit = 5,
-                                youtubeClient = fresh.youtubeClient,
-                                cookiesContent = fresh.cookiesContent,
-                                autoSyncBrowserCookies = fresh.autoSyncBrowserCookies
-                            )
-                            searchRes.fold(
-                                onSuccess = { list ->
-                                    if (list.isEmpty()) {
-                                        _chatMessages.update {
-                                            it + AiChatMessage(isUser = false, text = "لم أجد نتائج مطابقة. جرّب كلمات أوضح.")
-                                        }
-                                    } else {
-                                        val auto = fresh.aiChatAutoDownload
-                                        if (auto) {
-                                            val first = list.first()
-                                            enqueueFromAi(first, intent.audioOnly, intent.maxHeight, intent.withSubtitles)
-                                            _chatMessages.update {
-                                                it + AiChatMessage(
-                                                    isUser = false,
-                                                    text = "بدأ تحميل أول نتيجة تلقائياً ✅ (وإليك باقي النتائج):",
-                                                    results = list
-                                                )
-                                            }
-                                        } else {
-                                            _chatMessages.update {
-                                                it + AiChatMessage(
-                                                    isUser = false,
-                                                    text = "وجدت ${list.size} نتائج — اختر الفيديو للتحميل:",
-                                                    results = list
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
-                                onFailure = { err ->
-                                    _chatMessages.update {
-                                        it + AiChatMessage(isUser = false, text = "تعذر البحث عبر YouTube: ${err.message}")
-                                    }
-                                }
-                            )
-                        }
-                        is AiChatIntent.DirectDownload -> {
-                            val item = AiSearchResult(title = clean.take(60), url = intent.url)
-                            enqueueFromAi(item, intent.audioOnly, intent.maxHeight, intent.withSubtitles)
-                            _chatMessages.update {
-                                it + AiChatMessage(isUser = false, text = "${intent.reply}\n⬇️ تمت إضافة الرابط إلى طابور التحميل.")
-                            }
-                        }
-                        is AiChatIntent.OrganizeLibrary -> {
-                            _chatMessages.update { it + AiChatMessage(isUser = false, text = intent.reply) }
-                            requestLibraryOrganizationPreview()
-                        }
-                        is AiChatIntent.ReplyOnly -> {
-                            _chatMessages.update { it + AiChatMessage(isUser = false, text = intent.reply) }
-                        }
-                    }
-                },
+                onSuccess = { intent -> handleChatIntent(intent, clean, fresh, library) },
                 onFailure = { err ->
-                    _chatMessages.update {
-                        it + AiChatMessage(isUser = false, text = "⚠️ ${err.message ?: "تعذر الاتصال بالذكاء الاصطناعي"}")
+                    // Still allow deterministic local commands even if AI provider failed!
+                    val fallback = com.velodl.app.ai.AiActionParser.detectDeterministicFallback(clean)
+                    if (fallback != null) {
+                        handleChatIntent(fallback, clean, fresh, library)
+                    } else {
+                        _chatMessages.update {
+                            it + AiChatMessage(isUser = false, text = "⚠️ ${err.message ?: "تعذر الاتصال بالذكاء الاصطناعي"}")
+                        }
                     }
                 }
             )
@@ -1166,9 +1277,443 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadSearchResult(result: AiSearchResult) {
-        enqueueFromAi(result, audioOnly = false, maxHeight = null, withSubtitles = false)
+    private suspend fun handleChatIntent(
+        intent: AiChatIntent,
+        rawUserMessage: String,
+        fresh: AppSettings,
+        library: List<LocalMediaItem>
+    ) {
+        when (intent) {
+            is AiChatIntent.Search -> {
+                _chatMessages.update {
+                    it + AiChatMessage(isUser = false, text = "${intent.reply}\n🔎 «${intent.query}»")
+                }
+                val searchRes = engine.searchYouTube(
+                    query = intent.query,
+                    limit = 5,
+                    youtubeClient = fresh.youtubeClient,
+                    cookiesContent = fresh.cookiesContent,
+                    autoSyncBrowserCookies = fresh.autoSyncBrowserCookies
+                )
+                searchRes.fold(
+                    onSuccess = { list ->
+                        if (list.isEmpty()) {
+                            _chatMessages.update {
+                                it + AiChatMessage(isUser = false, text = "لم أجد نتائج مطابقة في YouTube. جرّب كلمات أوضح.")
+                            }
+                        } else if (fresh.aiChatAutoDownload) {
+                            enqueueFromAi(list.first(), intent.audioOnly, intent.maxHeight, intent.withSubtitles)
+                            _chatMessages.update {
+                                it + AiChatMessage(
+                                    isUser = false,
+                                    text = "بدأ تحميل أول نتيجة تلقائياً ✅ (وإليك باقي النتائج):",
+                                    results = list
+                                )
+                            }
+                        } else {
+                            _chatMessages.update {
+                                it + AiChatMessage(
+                                    isUser = false,
+                                    text = "وجدت ${list.size} نتائج على YouTube — اختر تحميل فيديو أو صوت:",
+                                    results = list
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        _chatMessages.update {
+                            it + AiChatMessage(isUser = false, text = "تعذر البحث عبر YouTube: ${err.message}")
+                        }
+                    }
+                )
+            }
+            is AiChatIntent.WebSearch -> {
+                _chatMessages.update {
+                    it + AiChatMessage(isUser = false, text = "${intent.reply}\n🌐 «${intent.query}»")
+                }
+                val webRes = WebSearchClient.search(intent.query, limit = 6)
+                webRes.fold(
+                    onSuccess = { list ->
+                        if (list.isEmpty()) {
+                            _chatMessages.update {
+                                it + AiChatMessage(isUser = false, text = "لم أجد نتائج في الإنترنت لهذا البحث.")
+                            }
+                        } else {
+                            _chatMessages.update {
+                                it + AiChatMessage(
+                                    isUser = false,
+                                    text = "وجدت ${list.size} نتائج من الإنترنت:",
+                                    webResults = list
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        _chatMessages.update {
+                            it + AiChatMessage(isUser = false, text = "تعذر البحث في الويب: ${err.message}")
+                        }
+                    }
+                )
+            }
+            is AiChatIntent.DirectDownload -> {
+                val item = AiSearchResult(title = rawUserMessage.take(60), url = intent.url)
+                enqueueFromAi(item, intent.audioOnly, intent.maxHeight, intent.withSubtitles)
+                _chatMessages.update {
+                    it + AiChatMessage(isUser = false, text = "${intent.reply}\n⬇️ تمت إضافة الرابط إلى طابور التحميل.")
+                }
+            }
+            is AiChatIntent.TranslateLibrary -> {
+                val targets = when (intent.scope) {
+                    "chinese" -> library.filter { item ->
+                        val title = app.aiMetadataStore.getArabicTitle(item.uriString) ?: item.name
+                        title.any { ch -> ch in '\u4E00'..'\u9FFF' }
+                    }
+                    "all" -> library
+                    else -> library.filter { item ->
+                        val ar = app.aiMetadataStore.getArabicTitle(item.uriString)
+                        ar.isNullOrBlank() && SrtProcessor.hasForeignScript(item.name)
+                    }
+                }
+                if (targets.isEmpty()) {
+                    _chatMessages.update {
+                        it + AiChatMessage(isUser = false, text = "كل العناوين المطلوبة مترجمة للعربية بالفعل ✅")
+                    }
+                    return
+                }
+                _chatMessages.update {
+                    it + AiChatMessage(
+                        isUser = false,
+                        text = "${intent.reply}\nجاري ترجمة ${targets.size} عنواناً على دفعات…"
+                    )
+                }
+                val batchRes = app.aiMediaService.translateTitlesBatch(
+                    items = targets.map { it.uriString to it.name },
+                    settings = fresh,
+                    force = intent.scope != "foreign"
+                )
+                batchRes.fold(
+                    onSuccess = { map ->
+                        if (map.isEmpty()) {
+                            _chatMessages.update {
+                                it + AiChatMessage(isUser = false, text = "لم يتمكن المزوّد الحالي من إرجاع ترجمات صالحة. جرّب مزوّداً آخر (Gemini/Groq).")
+                            }
+                            return@fold
+                        }
+                        if (intent.renameFilesOnDisk && fresh.aiPhysicalRenameOnDisk) {
+                            val proposals = targets.mapNotNull { item ->
+                                val ar = map[item.uriString] ?: return@mapNotNull null
+                                val ext = item.name.substringAfterLast('.', "")
+                                val folder = item.folderLabel.substringAfterLast('/').ifBlank { "VeloDL" }
+                                LibraryMoveProposal(
+                                    uriString = item.uriString,
+                                    currentName = item.name,
+                                    currentFolder = folder,
+                                    targetFolder = folder,
+                                    newBaseName = com.velodl.app.ai.AiActionParser.sanitizeSegment(ar),
+                                    extension = ext,
+                                    mimeType = item.mimeType,
+                                    sizeBytes = item.sizeBytes,
+                                    arabicDisplayTitle = ar
+                                )
+                            }
+                            _chatMessages.update {
+                                it + AiChatMessage(
+                                    isUser = false,
+                                    text = "ترجمت ${map.size} عنواناً وحفظتها للعرض ✅\nهل تريد تغيير أسماء الملفات فعلياً على الجهاز أيضاً؟",
+                                    pendingAction = AiPendingAction(
+                                        title = "إعادة تسمية ${proposals.size} ملف على الجهاز",
+                                        description = proposals.take(6).joinToString("\n") { "• ${it.newFileName}" } +
+                                            if (proposals.size > 6) "\n… و${proposals.size - 6} ملفات أخرى" else "",
+                                        proposals = proposals
+                                    )
+                                )
+                            }
+                        } else {
+                            _chatMessages.update {
+                                it + AiChatMessage(isUser = false, text = "تمت ترجمة وحفظ ${map.size} عنواناً داخل المكتبة ✅")
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        _chatMessages.update {
+                            it + AiChatMessage(isUser = false, text = "⚠️ فشلت الترجمة: ${err.message}")
+                        }
+                    }
+                )
+            }
+            is AiChatIntent.SearchLibrary -> {
+                val q = intent.query.lowercase()
+                val matches = library.filter { item ->
+                    val ar = app.aiMetadataStore.getArabicTitle(item.uriString).orEmpty()
+                    val byQuery = q.isBlank() ||
+                        item.name.lowercase().contains(q) ||
+                        ar.lowercase().contains(q) ||
+                        item.folderLabel.lowercase().contains(q)
+                    val byFilter = when (intent.filter) {
+                        "foreign" -> SrtProcessor.hasForeignScript(item.name) && ar.isBlank()
+                        "large" -> item.sizeBytes >= 500L * 1024L * 1024L
+                        "audio" -> item.isAudio
+                        "video" -> !item.isAudio
+                        else -> true
+                    }
+                    byQuery && byFilter
+                }.take(12)
+                val previews = matches.map { item ->
+                    val ar = app.aiMetadataStore.getArabicTitle(item.uriString)
+                    AiLocalFilePreview(
+                        uriString = item.uriString,
+                        displayTitle = ar?.takeIf { it.isNotBlank() } ?: SrtProcessor.cleanRawTitle(item.name),
+                        fileName = item.name,
+                        folderName = item.folderLabel.substringAfterLast('/').ifBlank { "VeloDL" },
+                        sizeBytes = item.sizeBytes,
+                        isAudio = item.isAudio
+                    )
+                }
+                _chatMessages.update {
+                    it + AiChatMessage(
+                        isUser = false,
+                        text = if (previews.isEmpty()) "لم أجد ملفات مطابقة في مكتبتك." else "${intent.reply} (${previews.size} ملف)",
+                        localFiles = previews
+                    )
+                }
+            }
+            is AiChatIntent.MoveOrRename -> {
+                val q = intent.matchQuery.lowercase()
+                val matches = if (q.isBlank()) emptyList() else library.filter { item ->
+                    val ar = app.aiMetadataStore.getArabicTitle(item.uriString).orEmpty()
+                    item.name.lowercase().contains(q) ||
+                        ar.lowercase().contains(q) ||
+                        item.folderLabel.lowercase().contains(q)
+                }
+                if (matches.isEmpty()) {
+                    _chatMessages.update {
+                        it + AiChatMessage(isUser = false, text = "لم أجد ملفات مطابقة لـ «${intent.matchQuery}» في المكتبة.")
+                    }
+                    return
+                }
+                val proposals = matches.map { item ->
+                    val currentFolder = item.folderLabel.substringAfterLast('/').ifBlank { "VeloDL" }
+                    val targetFolder = intent.targetFolder.ifBlank { currentFolder }
+                    val ext = item.name.substringAfterLast('.', "")
+                    val newBase = if (matches.size == 1 && intent.newName.isNotBlank()) {
+                        intent.newName
+                    } else {
+                        item.name.substringBeforeLast('.')
+                    }
+                    LibraryMoveProposal(
+                        uriString = item.uriString,
+                        currentName = item.name,
+                        currentFolder = currentFolder,
+                        targetFolder = targetFolder,
+                        newBaseName = newBase,
+                        extension = ext,
+                        mimeType = item.mimeType,
+                        sizeBytes = item.sizeBytes
+                    )
+                }
+                _chatMessages.update {
+                    it + AiChatMessage(
+                        isUser = false,
+                        text = intent.reply,
+                        pendingAction = AiPendingAction(
+                            title = "نقل/تسمية ${proposals.size} ملف",
+                            description = proposals.take(6).joinToString("\n") {
+                                "• ${it.currentName.take(26)} → ${it.targetFolder}/${it.newFileName.take(26)}"
+                            } + if (proposals.size > 6) "\n… و${proposals.size - 6} ملفات أخرى" else "",
+                            proposals = proposals
+                        )
+                    )
+                }
+            }
+            is AiChatIntent.DeleteFiles -> {
+                val q = intent.matchQuery.lowercase()
+                val matches = if (q.isBlank()) emptyList() else library.filter { item ->
+                    val ar = app.aiMetadataStore.getArabicTitle(item.uriString).orEmpty()
+                    item.name.lowercase().contains(q) || ar.lowercase().contains(q) || item.folderLabel.lowercase().contains(q)
+                }.take(20)
+                if (matches.isEmpty()) {
+                    _chatMessages.update {
+                        it + AiChatMessage(isUser = false, text = "لم أجد ملفات مطابقة للحذف.")
+                    }
+                    return
+                }
+                _chatMessages.update {
+                    it + AiChatMessage(
+                        isUser = false,
+                        text = "${intent.reply}\n⚠️ الحذف نهائي من الهاتف ولا يمكن التراجع عنه.",
+                        pendingAction = AiPendingAction(
+                            title = "تأكيد حذف ${matches.size} ملف",
+                            description = matches.take(6).joinToString("\n") { "• ${it.name}" } +
+                                if (matches.size > 6) "\n… و${matches.size - 6} ملفات أخرى" else "",
+                            isDestructive = true,
+                            deleteUris = matches.map { it.uriString }
+                        )
+                    )
+                }
+            }
+            is AiChatIntent.CreateFolder -> {
+                val ok = LocalLibrary.createSubFolder(intent.folderName)
+                _chatMessages.update {
+                    it + AiChatMessage(
+                        isUser = false,
+                        text = if (ok) "تم إنشاء المجلد «${intent.folderName}» داخل Downloads/VeloDL 📁"
+                        else "تعذر إنشاء المجلد «${intent.folderName}»."
+                    )
+                }
+                if (ok) refreshLocalLibrary()
+            }
+            is AiChatIntent.FollowChannel -> {
+                if (intent.target.isBlank()) {
+                    _chatMessages.update {
+                        it + AiChatMessage(isUser = false, text = "أرسل رابط القناة أو معرّفها (@handle) وسأتابعها لك فوراً.")
+                    }
+                    return
+                }
+                val res = app.channelSubscriptionManager.subscribeByUrlOrId(
+                    urlOrId = intent.target,
+                    fallbackName = intent.target,
+                    autoDownloadOnWifi = intent.autoDownloadOnWifi
+                )
+                res.fold(
+                    onSuccess = { sub ->
+                        _chatMessages.update {
+                            it + AiChatMessage(
+                                isUser = false,
+                                text = "تمت متابعة قناة «${sub.name}» 🔔\nسأفحصها دورياً وأرسل لك إشعاراً عند نشر أي حلقة جديدة."
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _chatMessages.update {
+                            it + AiChatMessage(isUser = false, text = "تعذرت متابعة القناة: ${err.message}")
+                        }
+                    }
+                )
+            }
+            is AiChatIntent.CheckNewEpisodes -> {
+                val res = app.channelSubscriptionManager.checkAllChannels(notify = true)
+                res.fold(
+                    onSuccess = { eps ->
+                        _chatMessages.update {
+                            it + AiChatMessage(
+                                isUser = false,
+                                text = if (eps.isEmpty()) "فحصت قنواتك المتابَعة — لا توجد حلقات جديدة حالياً ✅"
+                                else "وجدت ${eps.size} حلقة جديدة 🔔:\n" + eps.take(5).joinToString("\n") {
+                                    "• ${it.channelName}: ${it.arabicTitle.ifBlank { it.title }}"
+                                }
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _chatMessages.update {
+                            it + AiChatMessage(isUser = false, text = "تعذر فحص القنوات: ${err.message}")
+                        }
+                    }
+                )
+            }
+            is AiChatIntent.SaveRule -> {
+                val added = app.aiUndoAndRulesStore.addRule(intent.ruleText)
+                _chatMessages.update {
+                    it + AiChatMessage(
+                        isUser = false,
+                        text = if (added != null) "تم حفظ القاعدة ✅:\n«${added.text}»\nسأطبقها تلقائياً عند الترتيب القادم."
+                        else "تعذر حفظ القاعدة."
+                    )
+                }
+            }
+            is AiChatIntent.UndoLastAction -> {
+                undoLastRenameBatch()
+                _chatMessages.update {
+                    it + AiChatMessage(isUser = false, text = "تم تنفيذ التراجع عن آخر تعديل أسماء/نقل ↩️")
+                }
+            }
+            is AiChatIntent.OrganizeLibrary -> {
+                _chatMessages.update { it + AiChatMessage(isUser = false, text = intent.reply) }
+                val res = app.aiMediaService.proposeLibraryOrganization(library, fresh, intent.instruction)
+                res.fold(
+                    onSuccess = { proposals ->
+                        if (proposals.isEmpty()) {
+                            _chatMessages.update {
+                                it + AiChatMessage(isUser = false, text = "كل ملفاتك منظمة بالفعل ✅")
+                            }
+                        } else {
+                            _chatMessages.update {
+                                it + AiChatMessage(
+                                    isUser = false,
+                                    text = "جهّزت لك خطة ترتيب لـ ${proposals.size} ملف — راجعها واضغط تأكيد للتطبيق على الجهاز:",
+                                    pendingAction = AiPendingAction(
+                                        title = "تطبيق ترتيب ${proposals.size} ملف",
+                                        description = proposals.take(7).joinToString("\n") {
+                                            "• ${it.targetFolder}/${it.newFileName.take(36)}"
+                                        } + if (proposals.size > 7) "\n… و${proposals.size - 7} ملفات أخرى" else "",
+                                        proposals = proposals
+                                    )
+                                )
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        _chatMessages.update {
+                            it + AiChatMessage(isUser = false, text = "⚠️ ${err.message ?: "تعذر تحليل المكتبة"}")
+                        }
+                    }
+                )
+            }
+            is AiChatIntent.ReplyOnly -> {
+                _chatMessages.update { it + AiChatMessage(isUser = false, text = intent.reply) }
+            }
+        }
+    }
+
+    fun confirmPendingChatAction(messageId: String, action: AiPendingAction) {
+        dismissPendingChatAction(messageId)
+        viewModelScope.launch(Dispatchers.IO) {
+            if (action.isDestructive && action.deleteUris.isNotEmpty()) {
+                val byUri = _localLibrary.value.associateBy { it.uriString }
+                var deleted = 0
+                for (uriStr in action.deleteUris) {
+                    val item = byUri[uriStr] ?: continue
+                    if (LocalLibrary.deleteItem(app, item)) {
+                        app.aiMetadataStore.removeKey(uriStr)
+                        deleted += 1
+                    }
+                }
+                refreshLocalLibrary()
+                _chatMessages.update {
+                    it + AiChatMessage(isUser = false, text = "تم حذف $deleted / ${action.deleteUris.size} ملف.")
+                }
+            } else if (action.proposals.isNotEmpty()) {
+                val (ok, total) = applyMoveProposalList(action.proposals, action.title)
+                _chatMessages.update {
+                    it + AiChatMessage(
+                        isUser = false,
+                        text = "تم تنفيذ $ok / $total عملية على الجهاز بنجاح ✅ (يمكنك قول «تراجع» في أي وقت لاسترجاع الأسماء السابقة)."
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissPendingChatAction(messageId: String) {
+        _chatMessages.update { list ->
+            list.map { if (it.id == messageId) it.copy(pendingAction = null) else it }
+        }
+    }
+
+    fun downloadSearchResult(result: AiSearchResult, audioOnly: Boolean = false) {
+        enqueueFromAi(result, audioOnly = audioOnly, maxHeight = null, withSubtitles = false)
         emitMessage("تمت إضافة «${result.title.take(36)}» إلى التحميلات ⬇️")
+    }
+
+    private fun buildLibrarySummaryForChat(items: List<LocalMediaItem>): String {
+        if (items.isEmpty()) return "المكتبة فارغة (0 ملف)"
+        val foreignCount = items.count {
+            app.aiMetadataStore.getArabicTitle(it.uriString).isNullOrBlank() && SrtProcessor.hasForeignScript(it.name)
+        }
+        val folders = items.groupBy { it.folderLabel.substringAfterLast('/').ifBlank { "VeloDL" } }
+            .entries.take(10)
+            .joinToString(", ") { "${it.key}(${it.value.size})" }
+        return "الإجمالي: ${items.size} ملف | غير مترجم: $foreignCount | المجلدات: $folders"
     }
 
     private fun enqueueFromAi(
@@ -1253,21 +1798,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _organizeProposals.value = emptyList()
         viewModelScope.launch(Dispatchers.IO) {
             _isOrganizingLibrary.value = true
-            var ok = 0
-            val byUri = _localLibrary.value.associateBy { it.uriString }
-            for (p in proposals) {
-                val item = byUri[p.uriString] ?: continue
-                if (LocalLibrary.moveAndRenameItem(app, item, p.targetFolder, p.newFileName)) {
-                    ok += 1
-                }
-            }
+            val (ok, total) = applyMoveProposalList(proposals, "ترتيب المكتبة (${proposals.size} ملف)")
             _isOrganizingLibrary.value = false
-            refreshLocalLibrary()
-            emitMessage("تم تنظيم وإعادة تسمية $ok / ${proposals.size} ملف بنجاح ✨")
+            emitMessage("تم تنظيم وإعادة تسمية $ok / $total ملف بنجاح ✨ (يمكنك التراجع)")
         }
     }
 
-    fun translateTitleWithAi(mediaKey: String, rawTitle: String) {
+    private fun applyMoveProposalList(proposals: List<LibraryMoveProposal>, label: String): Pair<Int, Int> {
+        var ok = 0
+        val undoEntries = mutableListOf<RenameUndoEntry>()
+        val byUri = _localLibrary.value.associateBy { it.uriString }
+        for (p in proposals) {
+            val item = byUri[p.uriString] ?: continue
+            val oldAr = app.aiMetadataStore.getArabicTitle(item.uriString).orEmpty()
+            val folderArg = if (p.targetFolder.equals("VeloDL", ignoreCase = true)) "" else p.targetFolder
+            val res = LocalLibrary.moveAndRenameItemDetailed(app, item, folderArg, p.newFileName)
+            if (res.success) {
+                ok += 1
+                val finalUri = res.newUriString.ifBlank { item.uriString }
+                if (finalUri != item.uriString) {
+                    app.aiMetadataStore.migrateKey(item.uriString, finalUri, item.name)
+                }
+                if (p.arabicDisplayTitle.isNotBlank()) {
+                    app.aiMetadataStore.saveTitle(finalUri, item.name, p.arabicDisplayTitle)
+                }
+                undoEntries.add(
+                    RenameUndoEntry(
+                        oldUriString = item.uriString,
+                        newUriString = finalUri,
+                        oldName = item.name,
+                        newName = res.newFileName.ifBlank { p.newFileName },
+                        oldFolder = p.currentFolder,
+                        newFolder = res.newFolderLabel.substringAfterLast('/').ifBlank { p.targetFolder },
+                        oldArabicTitle = oldAr,
+                        srtOldPath = res.srtOldPath,
+                        srtNewPath = res.srtNewPath
+                    )
+                )
+            }
+        }
+        if (undoEntries.isNotEmpty()) {
+            app.aiUndoAndRulesStore.pushUndoBatch(label, undoEntries)
+        }
+        refreshLocalLibrary()
+        return ok to proposals.size
+    }
+
+    fun translateTitleWithAi(mediaKey: String, rawTitle: String, renameOnDisk: Boolean = settings.value.aiPhysicalRenameOnDisk) {
         if (_isAiBusy.value) return
         viewModelScope.launch(Dispatchers.IO) {
             _isAiBusy.value = true
@@ -1275,30 +1852,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val res = app.aiMediaService.translateTitle(mediaKey, rawTitle, settings.value, force = true)
             _isAiBusy.value = false
             res.fold(
-                onSuccess = { arabic -> emitMessage("تمت الترجمة: $arabic") },
+                onSuccess = { arabic ->
+                    if (renameOnDisk) {
+                        val item = _localLibrary.value.firstOrNull { it.uriString == mediaKey }
+                        if (item != null) {
+                            moveLibraryItemManual(
+                                item,
+                                item.folderLabel.substringAfterLast('/').ifBlank { "" },
+                                arabic
+                            )
+                            return@fold
+                        }
+                    }
+                    emitMessage("تمت الترجمة: $arabic")
+                },
                 onFailure = { err -> emitMessage(err.message ?: "تعذرت ترجمة العنوان") }
             )
         }
     }
 
-    fun translateBatchTitlesWithAi(items: List<Pair<String, String>>) {
+    fun translateBatchTitlesWithAi(items: List<Pair<String, String>>, onlyForeign: Boolean = true) {
         if (_isAiBusy.value || items.isEmpty()) return
-        if (!app.aiMediaService.hasAnyConfiguredProvider(settings.value)) {
+        val s = settings.value
+        if (!app.aiMediaService.hasAnyConfiguredProvider(s)) {
             emitMessage("أضف مفتاح Gemini أو Groq أولاً من الإعدادات")
+            return
+        }
+        val filtered = if (onlyForeign) {
+            items.filter { (key, raw) ->
+                app.aiMetadataStore.getArabicTitle(key).isNullOrBlank() && SrtProcessor.hasForeignScript(raw)
+            }
+        } else items
+        if (filtered.isEmpty()) {
+            emitMessage("كل العناوين الأجنبية مترجمة بالفعل ✅")
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
             _isAiBusy.value = true
-            var okCount = 0
-            val s = settings.value
-            val targets = items.take(20)
-            emitMessage("جاري ترجمة ${targets.size} عنواناً للعربية…")
-            for ((key, rawTitle) in targets) {
-                val res = app.aiMediaService.translateTitle(key, rawTitle, s, force = false)
-                if (res.isSuccess) okCount += 1
-            }
+            emitMessage("جاري ترجمة ${filtered.size} عنواناً للعربية…")
+            val batchRes = app.aiMediaService.translateTitlesBatch(filtered, s, force = !onlyForeign)
             _isAiBusy.value = false
-            emitMessage("تمت ترجمة $okCount / ${targets.size} عنواناً بنجاح ✨")
+            batchRes.fold(
+                onSuccess = { map ->
+                    if (map.isNotEmpty() && s.aiPhysicalRenameOnDisk) {
+                        val byUri = _localLibrary.value.associateBy { it.uriString }
+                        val proposals = map.mapNotNull { (uri, ar) ->
+                            val item = byUri[uri] ?: return@mapNotNull null
+                            val folder = item.folderLabel.substringAfterLast('/').ifBlank { "VeloDL" }
+                            val ext = item.name.substringAfterLast('.', "")
+                            LibraryMoveProposal(
+                                uriString = uri,
+                                currentName = item.name,
+                                currentFolder = folder,
+                                targetFolder = folder,
+                                newBaseName = com.velodl.app.ai.AiActionParser.sanitizeSegment(ar),
+                                extension = ext,
+                                mimeType = item.mimeType,
+                                sizeBytes = item.sizeBytes,
+                                arabicDisplayTitle = ar
+                            )
+                        }
+                        if (proposals.isNotEmpty()) {
+                            _organizeProposals.value = proposals
+                            emitMessage("تمت ترجمة ${map.size} عنواناً ✨ راجع إعادة التسمية على الجهاز للتطبيق")
+                            return@fold
+                        }
+                    }
+                    emitMessage("تمت ترجمة ${map.size} / ${filtered.size} عنواناً بنجاح ✨")
+                },
+                onFailure = { err -> emitMessage(err.message ?: "تعذرت الترجمة") }
+            )
         }
     }
 

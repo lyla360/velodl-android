@@ -258,8 +258,12 @@ data class AppSettings(
     val opencodeModel: String = "big-pickle",
     val aiAutoTranslateTitles: Boolean = false,
     val aiAutoTranslateSrt: Boolean = false,
+    val aiPhysicalRenameOnDisk: Boolean = true,
     val aiAutoOrganizeOnDownload: Boolean = true,
     val aiChatAutoDownload: Boolean = false,
     val aiFreeModelsOnly: Boolean = true,
-    val aiWifiOnly: Boolean = true
+    val aiWifiOnly: Boolean = true,
+    // Channel RSS notifications
+    val channelCheckHours: Int = 6,
+    val channelCheckWifiOnly: Boolean = true
 )

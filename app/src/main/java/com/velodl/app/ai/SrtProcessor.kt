@@ -186,4 +186,37 @@ $inputArray
         val letterCount = text.count { it.isLetter() }
         return letterCount > 0 && (arabicCount.toFloat() / letterCount.toFloat()) >= 0.45f
     }
+
+    /** True if text contains CJK/Hangul/Kana/Cyrillic or predominantly non-Arabic letters. */
+    fun hasForeignScript(text: String): Boolean {
+        val cleaned = cleanRawTitle(text)
+        if (cleaned.isBlank()) return false
+        val hasCjk = cleaned.any { ch ->
+            ch in '\u4E00'..'\u9FFF' || // CJK Unified
+                ch in '\u3040'..'\u30FF' || // Hiragana/Katakana
+                ch in '\uAC00'..'\uD7AF' || // Hangul
+                ch in '\u0400'..'\u04FF'    // Cyrillic
+        }
+        if (hasCjk) return true
+        return !looksArabic(cleaned) && cleaned.count { it.isLetter() } >= 3
+    }
+
+    /** Converts CJK season/episode markers like 第04季 / 第12集 into clear Arabic labels. */
+    fun normalizeSeasonLabels(raw: String): String = raw
+        .replace(Regex("""第\s*(\d{1,3})\s*季""")) { "الموسم ${it.groupValues[1].padStart(2, '0')}" }
+        .replace(Regex("""第\s*(\d{1,4})\s*[集话話]""")) { "الحلقة ${it.groupValues[1].padStart(2, '0')}" }
+        .replace(Regex("""(?i)\bS(\d{1,2})\s*[-–]?\s*S(\d{1,2})\b""")) { "الموسم ${it.groupValues[1]}-${it.groupValues[2]}" }
+        .replace(Regex("""\s*！\s*"""), "! ")
+        .replace(Regex("""\s{2,}"""), " ")
+        .trim()
+
+    /** Strips sparkle/decorative prefixes before writing a clean filename to disk. */
+    fun stripDecorativeEmoji(text: String): String = text
+        .replace("✨", "")
+        .replace(Regex("""\s{2,}"""), " ")
+        .trim()
+
+    /** Natural numeric key so "الموسم 02" / "الحلقة 2" sorts before "الموسم 10" / "الحلقة 10". */
+    fun naturalSortKey(text: String): String =
+        Regex("""\d+""").replace(text.lowercase()) { it.value.padStart(6, '0') }
 }

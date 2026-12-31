@@ -1,5 +1,7 @@
 package com.velodl.app.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -7,9 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -25,12 +25,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -48,12 +50,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.velodl.app.ai.AiChatMessage
+import com.velodl.app.ai.AiLocalFilePreview
+import com.velodl.app.ai.AiPendingAction
 import com.velodl.app.ai.AiSearchResult
+import com.velodl.app.engine.WebSearchResult
 import com.velodl.app.ui.theme.VeloGold
 import com.velodl.app.ui.theme.VeloGoldOn
 
@@ -64,9 +70,16 @@ fun AiChatSheet(
     messages: List<AiChatMessage>,
     isBusy: Boolean,
     autoDownload: Boolean,
+    hasUndo: Boolean = false,
     onToggleAutoDownload: (Boolean) -> Unit,
     onSendMessage: (String) -> Unit,
-    onDownloadResult: (AiSearchResult) -> Unit,
+    onDownloadResult: (AiSearchResult, Boolean) -> Unit,
+    onDownloadUrl: (String, String) -> Unit = { _, _ -> },
+    onFollowChannel: (String, String) -> Unit = { _, _ -> },
+    onPlayLocalFile: (AiLocalFilePreview) -> Unit = {},
+    onConfirmPendingAction: (String, AiPendingAction) -> Unit = { _, _ -> },
+    onDismissPendingAction: (String) -> Unit = {},
+    onUndo: () -> Unit = {},
     onTriggerOrganize: () -> Unit,
     onClearChat: () -> Unit,
     onDismiss: () -> Unit
@@ -93,7 +106,7 @@ fun AiChatSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 420.dp, max = 640.dp)
+                .heightIn(min = 460.dp, max = 690.dp)
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 12.dp),
@@ -107,15 +120,17 @@ fun AiChatSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "المساعد الذكي ✨",
+                        text = "وكيل VeloDL الذكي ✨",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = VeloGold
                     )
                     Text(
-                        text = "اطلب البحث عن فيديو أو تحميل رابط أو ترتيب المكتبة",
+                        text = "ترجمة وتسمية الملفات • ترتيب • بحث ويب ويوتيوب • إشعارات القنوات",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.65f)
+                        color = Color.White.copy(alpha = 0.65f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (messages.size > 1) {
@@ -146,7 +161,7 @@ fun AiChatSheet(
                             color = Color.White
                         )
                         Text(
-                            text = if (autoDownload) "سيبدأ التحميل فوراً عند إيجاد الفيديو" else "اختر الفيديو المناسب واضغط تحميل",
+                            text = if (autoDownload) "سيبدأ التحميل فوراً عند إيجاد الفيديو" else "اختر فيديو أو صوت أو تابع القناة",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.6f)
                         )
@@ -155,7 +170,7 @@ fun AiChatSheet(
                 }
             }
 
-            // Quick prompts
+            // Quick agent prompts
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -163,17 +178,27 @@ fun AiChatSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 AssistChip(
+                    onClick = { onSendMessage("ترجم العناوين الأجنبية والصينية للعربية وغيّر أسماء الملفات") },
+                    label = { Text("✨ ترجم العناوين") }
+                )
+                AssistChip(
                     onClick = { onTriggerOrganize() },
-                    label = { Text("✨ رتّب المكتبة") }
+                    label = { Text("📁 رتّب المكتبة") }
                 )
                 AssistChip(
-                    onClick = { onSendMessage("ابحث عن شرح Kotlin للمبتدئين وحمله بدقة 720p") },
-                    label = { Text("بحث + تحميل") }
+                    onClick = { onSendMessage("اعرض الملفات غير المترجمة في مكتبتي") },
+                    label = { Text("🔎 فحص المكتبة") }
                 )
                 AssistChip(
-                    onClick = { onSendMessage("ابحث عن قرآن بصوت هادئ وحمله MP3") },
-                    label = { Text("بحث صوت MP3") }
+                    onClick = { onSendMessage("افحص القنوات المتابعة بحثاً عن حلقات جديدة") },
+                    label = { Text("🔔 حلقات جديدة") }
                 )
+                if (hasUndo) {
+                    AssistChip(
+                        onClick = onUndo,
+                        label = { Text("↩️ تراجع") }
+                    )
+                }
             }
 
             // Messages list
@@ -187,7 +212,12 @@ fun AiChatSheet(
                 items(messages, key = { it.id }) { msg ->
                     ChatBubbleItem(
                         message = msg,
-                        onDownloadResult = onDownloadResult
+                        onDownloadResult = onDownloadResult,
+                        onDownloadUrl = onDownloadUrl,
+                        onFollowChannel = onFollowChannel,
+                        onPlayLocalFile = onPlayLocalFile,
+                        onConfirmPendingAction = { action -> onConfirmPendingAction(msg.id, action) },
+                        onDismissPendingAction = { onDismissPendingAction(msg.id) }
                     )
                 }
                 if (isBusy) {
@@ -203,7 +233,7 @@ fun AiChatSheet(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "يفكّر ويبحث…",
+                                text = "يعمل على طلبك…",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White.copy(alpha = 0.7f)
                             )
@@ -221,7 +251,7 @@ fun AiChatSheet(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    placeholder = { Text("اكتب طلبك أو الصق رابطاً…") },
+                    placeholder = { Text("اكتب أمراً أو ابحث في مكتبتك/النت…") },
                     singleLine = true,
                     shape = RoundedCornerShape(22.dp),
                     modifier = Modifier.weight(1f)
@@ -255,8 +285,15 @@ fun AiChatSheet(
 @Composable
 private fun ChatBubbleItem(
     message: AiChatMessage,
-    onDownloadResult: (AiSearchResult) -> Unit
+    onDownloadResult: (AiSearchResult, Boolean) -> Unit,
+    onDownloadUrl: (String, String) -> Unit,
+    onFollowChannel: (String, String) -> Unit,
+    onPlayLocalFile: (AiLocalFilePreview) -> Unit,
+    onConfirmPendingAction: (AiPendingAction) -> Unit,
+    onDismissPendingAction: () -> Unit
 ) {
+    val context = LocalContext.current
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (message.isUser) Alignment.End else Alignment.Start,
@@ -269,7 +306,7 @@ private fun ChatBubbleItem(
                 1.dp,
                 if (message.isUser) VeloGold.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f)
             ),
-            modifier = Modifier.widthIn(max = 310.dp)
+            modifier = Modifier.widthIn(max = 320.dp)
         ) {
             Text(
                 text = message.text,
@@ -279,6 +316,91 @@ private fun ChatBubbleItem(
             )
         }
 
+        // Pending confirmation card (physical rename / move / delete)
+        message.pendingAction?.let { pending ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (pending.isDestructive) Color(0xFF3A1616) else Color(0xFF232016),
+                border = BorderStroke(
+                    1.dp,
+                    if (pending.isDestructive) Color(0xFFEF5350).copy(alpha = 0.7f) else VeloGold.copy(alpha = 0.6f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = pending.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (pending.isDestructive) Color(0xFFFF8A80) else VeloGold
+                    )
+                    Text(
+                        text = pending.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.88f)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onConfirmPendingAction(pending) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (pending.isDestructive) Color(0xFFE53935) else VeloGold,
+                                contentColor = if (pending.isDestructive) Color.White else VeloGoldOn
+                            )
+                        ) {
+                            Text(if (pending.isDestructive) "تأكيد الحذف" else "تأكيد التطبيق")
+                        }
+                        OutlinedButton(onClick = onDismissPendingAction) {
+                            Text("إلغاء", color = Color.White.copy(alpha = 0.85f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Local library search matches
+        message.localFiles.forEach { file ->
+            Surface(
+                onClick = { onPlayLocalFile(file) },
+                shape = RoundedCornerShape(14.dp),
+                color = Color.White.copy(alpha = 0.06f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (file.isAudio) AppIcons.Music else AppIcons.Video,
+                        contentDescription = null,
+                        tint = VeloGold,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = file.displayTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${file.folderName} • \u2066${formatBytes(file.sizeBytes)}\u2069",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.6f),
+                            maxLines = 1
+                        )
+                    }
+                    Text("تشغيل", style = MaterialTheme.typography.labelSmall, color = VeloGold, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // YouTube search results with Video / Audio / Follow buttons
         message.results.forEach { res ->
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -286,67 +408,152 @@ private fun ChatBubbleItem(
                 border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.25f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.padding(8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (!res.thumbnailUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = res.thumbnailUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(width = 88.dp, height = 50.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.Black)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 64.dp, height = 44.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White.copy(alpha = 0.08f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = VeloGold)
+                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!res.thumbnailUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = res.thumbnailUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = 88.dp, height = 50.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.Black)
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 64.dp, height = 44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White.copy(alpha = 0.08f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = VeloGold)
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = res.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val meta = listOf(
+                                res.channel,
+                                if (res.durationSeconds > 0L) "\u2066${formatDuration(res.durationSeconds)}\u2069" else ""
+                            ).filter { it.isNotBlank() }.joinToString(" • ")
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.62f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = res.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val meta = listOf(
-                            res.channel,
-                            if (res.durationSeconds > 0L) "\u2066${formatDuration(res.durationSeconds)}\u2069" else ""
-                        ).filter { it.isNotBlank() }.joinToString(" • ")
-                        if (meta.isNotBlank()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            onClick = { onDownloadResult(res, false) },
+                            shape = RoundedCornerShape(9.dp),
+                            color = VeloGold
+                        ) {
                             Text(
-                                text = meta,
+                                text = "فيديو",
+                                color = VeloGoldOn,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.62f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = { onDownloadResult(res, true) },
+                            shape = RoundedCornerShape(9.dp),
+                            color = Color.White.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = "صوت MP3",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        Surface(
+                            onClick = { onFollowChannel(res.url, res.channel) },
+                            shape = RoundedCornerShape(9.dp),
+                            color = Color.White.copy(alpha = 0.1f),
+                            border = BorderStroke(1.dp, VeloGold.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = "🔔 متابعة القناة",
+                                color = VeloGold,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
                     }
-                    Surface(
-                        onClick = { onDownloadResult(res) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = VeloGold
-                    ) {
-                        Text(
-                            text = "تحميل",
-                            color = VeloGoldOn,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
+                }
+            }
+        }
+
+        // Web search results
+        message.webResults.forEach { web ->
+            WebResultCard(
+                result = web,
+                onOpen = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web.url)))
+                    }
+                },
+                onDownload = { onDownloadUrl(web.url, web.title) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun WebResultCard(
+    result: WebSearchResult,
+    onOpen: () -> Unit,
+    onDownload: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White.copy(alpha = 0.06f),
+        border = BorderStroke(1.dp, Color(0xFF64B5F6).copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = result.title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFF90CAF9),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (result.snippet.isNotBlank()) {
+                Text(
+                    text = result.snippet,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.72f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onOpen) {
+                    Text("فتح الرابط", color = Color(0xFF90CAF9))
+                }
+                if (result.looksDownloadableMedia) {
+                    TextButton(onClick = onDownload) {
+                        Text("تحميل ⬇️", color = VeloGold, fontWeight = FontWeight.Bold)
                     }
                 }
             }

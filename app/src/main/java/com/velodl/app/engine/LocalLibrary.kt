@@ -2,6 +2,7 @@ package com.velodl.app.engine
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,6 +12,15 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import com.velodl.app.data.DownloadTask
 import java.io.File
+
+data class RenameResult(
+    val success: Boolean,
+    val newUriString: String = "",
+    val newFileName: String = "",
+    val newFolderLabel: String = "",
+    val srtOldPath: String? = null,
+    val srtNewPath: String? = null
+)
 
 /**
  * A media file that actually exists on the phone, discovered either in the
@@ -291,60 +301,158 @@ object LocalLibrary {
     /**
      * Renames a library file in place. Works for plain files, SAF documents
      * (when the grant allows writing) and MediaStore items owned by the app;
-     * returns false instead of faking success when Android refuses (for
-     * example media owned by another app without a write grant).
+     * returns false instead of faking success when Android refuses.
      */
-    fun renameItem(context: Context, item: LocalMediaItem, newName: String): Boolean {
-        val clean = newName.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_")
-        if (clean.isBlank() || clean == item.name) return false
-        val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return false
+    fun renameItem(context: Context, item: LocalMediaItem, newName: String): Boolean =
+        renameItemDetailed(context, item, newName).success
+
+    fun renameItemDetailed(context: Context, item: LocalMediaItem, newName: String): RenameResult {
+        val clean = sanitizeFileName(newName, item.name)
+        if (clean.isBlank() || clean == item.name) return RenameResult(false)
+        val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return RenameResult(false)
+
         if (uri.scheme == "file") {
-            val file = uri.path?.let { File(it) } ?: return false
-            val target = File(file.parentFile, clean)
-            if (target.exists()) return false
-            return runCatching { file.renameTo(target) }.getOrDefault(false)
+            val file = uri.path?.let { File(it) } ?: return RenameResult(false)
+            val parent = file.parentFile ?: return RenameResult(false)
+            val target = ensureUniqueTarget(parent, clean)
+            val srtPair = renameSiblingSrt(file, target)
+            val ok = runCatching { file.renameTo(target) }.getOrDefault(false)
+            if (!ok) return RenameResult(false)
+            if (srtPair != null) {
+                runCatching { File(srtPair.first).renameTo(File(srtPair.second)) }
+            }
+            scanFiles(context, listOf(file.absolutePath, target.absolutePath))
+            return RenameResult(
+                success = true,
+                newUriString = Uri.fromFile(target).toString(),
+                newFileName = target.name,
+                newFolderLabel = item.folderLabel,
+                srtOldPath = srtPair?.first,
+                srtNewPath = srtPair?.second
+            )
         }
         if (DocumentsContract.isDocumentUri(context, uri)) {
-            val renamed = runCatching {
+            val renamedUri = runCatching {
                 DocumentsContract.renameDocument(context.contentResolver, uri, clean)
             }.getOrNull()
-            if (renamed != null) return true
+            if (renamedUri != null) {
+                return RenameResult(
+                    success = true,
+                    newUriString = renamedUri.toString(),
+                    newFileName = clean,
+                    newFolderLabel = item.folderLabel
+                )
+            }
         }
-        return runCatching {
+        val oldRealFile = resolveRealPathFromMediaStore(context, uri)?.let { File(it) }
+        val updated = runCatching {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, clean)
             }
             context.contentResolver.update(uri, values, null, null) > 0
         }.getOrDefault(false)
+        if (updated) {
+            var srtOld: String? = null
+            var srtNew: String? = null
+            if (oldRealFile != null && oldRealFile.parentFile != null) {
+                val destFile = File(oldRealFile.parentFile, clean)
+                val srtPair = renameSiblingSrt(oldRealFile, destFile)
+                if (srtPair != null && runCatching { File(srtPair.first).renameTo(File(srtPair.second)) }.getOrDefault(false)) {
+                    srtOld = srtPair.first
+                    srtNew = srtPair.second
+                }
+            }
+            return RenameResult(
+                success = true,
+                newUriString = item.uriString,
+                newFileName = clean,
+                newFolderLabel = item.folderLabel,
+                srtOldPath = srtOld,
+                srtNewPath = srtNew
+            )
+        }
+        // Fallback: direct filesystem rename if writable
+        if (oldRealFile != null && oldRealFile.exists() && oldRealFile.parentFile != null) {
+            val target = ensureUniqueTarget(oldRealFile.parentFile!!, clean)
+            val srtPair = renameSiblingSrt(oldRealFile, target)
+            if (runCatching { oldRealFile.renameTo(target) }.getOrDefault(false)) {
+                if (srtPair != null) runCatching { File(srtPair.first).renameTo(File(srtPair.second)) }
+                scanFiles(context, listOf(oldRealFile.absolutePath, target.absolutePath))
+                return RenameResult(
+                    success = true,
+                    newUriString = Uri.fromFile(target).toString(),
+                    newFileName = target.name,
+                    newFolderLabel = item.folderLabel,
+                    srtOldPath = srtPair?.first,
+                    srtNewPath = srtPair?.second
+                )
+            }
+        }
+        return RenameResult(false)
     }
 
     /**
-     * Moves a MediaStore item owned by VeloDL into Downloads/VeloDL/<subFolder>/ and renames it.
-     * Falls back cleanly to rename-only for SAF documents or plain files.
+     * Moves a library file into Downloads/VeloDL/<subFolder>/ and renames it (plus sibling .srt!).
      */
     fun moveAndRenameItem(
         context: Context,
         item: LocalMediaItem,
         targetSubFolder: String,
         newName: String
-    ): Boolean {
-        val cleanName = newName.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_")
-            .ifBlank { item.name }
-        val cleanFolder = targetSubFolder.trim().split('/')
-            .map { it.trim().replace(Regex("[/\\\\:*?\"<>|]"), "_") }
-            .filter { it.isNotBlank() && it != "." && it != ".." }
-            .joinToString("/")
-        val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return false
+    ): Boolean = moveAndRenameItemDetailed(context, item, targetSubFolder, newName).success
 
+    fun moveAndRenameItemDetailed(
+        context: Context,
+        item: LocalMediaItem,
+        targetSubFolder: String,
+        newName: String
+    ): RenameResult {
+        val cleanName = sanitizeFileName(newName, item.name)
+        val cleanFolder = sanitizeFolderPath(targetSubFolder)
+        val uri = runCatching { Uri.parse(item.uriString) }.getOrNull() ?: return RenameResult(false)
+        val relPath = if (cleanFolder.isBlank()) {
+            "${Environment.DIRECTORY_DOWNLOADS}/VeloDL"
+        } else {
+            "${Environment.DIRECTORY_DOWNLOADS}/VeloDL/$cleanFolder"
+        }
+
+        // Plain file:// path move + rename
+        if (uri.scheme == "file") {
+            val srcFile = uri.path?.let { File(it) } ?: return RenameResult(false)
+            val baseRoot = publicVeloDlDir()
+            val destDir = if (cleanFolder.isBlank()) baseRoot else File(baseRoot, cleanFolder)
+            if (!destDir.exists()) destDir.mkdirs()
+            val destFile = ensureUniqueTarget(destDir, cleanName)
+            val srtPair = renameSiblingSrt(srcFile, destFile)
+            val moved = runCatching {
+                srcFile.renameTo(destFile) || (srcFile.copyTo(destFile, overwrite = false).let { srcFile.delete() })
+            }.getOrDefault(false)
+            if (!moved) return RenameResult(false)
+            if (srtPair != null) {
+                runCatching {
+                    val s = File(srtPair.first)
+                    val d = File(srtPair.second)
+                    d.parentFile?.mkdirs()
+                    if (!s.renameTo(d)) { s.copyTo(d, overwrite = true); s.delete() }
+                }
+            }
+            scanFiles(context, listOf(srcFile.absolutePath, destFile.absolutePath))
+            return RenameResult(
+                success = true,
+                newUriString = Uri.fromFile(destFile).toString(),
+                newFileName = destFile.name,
+                newFolderLabel = relPath,
+                srtOldPath = srtPair?.first,
+                srtNewPath = srtPair?.second
+            )
+        }
+
+        // MediaStore move + rename (Android 10+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             uri.scheme == "content" &&
             !DocumentsContract.isDocumentUri(context, uri)
         ) {
-            val relPath = if (cleanFolder.isBlank()) {
-                "${Environment.DIRECTORY_DOWNLOADS}/VeloDL"
-            } else {
-                "${Environment.DIRECTORY_DOWNLOADS}/VeloDL/$cleanFolder"
-            }
+            val oldRealFile = resolveRealPathFromMediaStore(context, uri)?.let { File(it) }
             val updated = runCatching {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, cleanName)
@@ -352,9 +460,139 @@ object LocalLibrary {
                 }
                 context.contentResolver.update(uri, values, null, null) > 0
             }.getOrDefault(false)
-            if (updated) return true
+            if (updated) {
+                var srtOld: String? = null
+                var srtNew: String? = null
+                if (oldRealFile != null) {
+                    val destDir = File(publicVeloDlDir(), cleanFolder)
+                    if (!destDir.exists()) destDir.mkdirs()
+                    val destFile = File(destDir, cleanName)
+                    val srtPair = renameSiblingSrt(oldRealFile, destFile)
+                    if (srtPair != null) {
+                        val okSrt = runCatching {
+                            val s = File(srtPair.first)
+                            val d = File(srtPair.second)
+                            d.parentFile?.mkdirs()
+                            s.renameTo(d) || (s.copyTo(d, overwrite = true).let { s.delete() })
+                        }.getOrDefault(false)
+                        if (okSrt) {
+                            srtOld = srtPair.first
+                            srtNew = srtPair.second
+                        }
+                    }
+                }
+                return RenameResult(
+                    success = true,
+                    newUriString = item.uriString,
+                    newFileName = cleanName,
+                    newFolderLabel = relPath,
+                    srtOldPath = srtOld,
+                    srtNewPath = srtNew
+                )
+            }
         }
-        return if (cleanName != item.name) renameItem(context, item, cleanName) else false
+        return if (cleanName != item.name) renameItemDetailed(context, item, cleanName) else RenameResult(false)
+    }
+
+    /** Creates a subfolder inside Downloads/VeloDL. */
+    fun createSubFolder(subFolderName: String): Boolean {
+        val clean = sanitizeFolderPath(subFolderName)
+        if (clean.isBlank()) return false
+        val dir = File(publicVeloDlDir(), clean)
+        return dir.exists() || runCatching { dir.mkdirs() }.getOrDefault(false)
+    }
+
+    /** Lists existing subfolders inside Downloads/VeloDL. */
+    fun listSubFolders(items: List<LocalMediaItem>): List<String> {
+        val fromItems = items.mapNotNull { item ->
+            item.folderLabel.substringAfterLast('/').takeIf { it.isNotBlank() && it != "VeloDL" && it != "مقاطع من الهاتف" }
+        }
+        val fromDisk = runCatching {
+            publicVeloDlDir().listFiles()?.filter { it.isDirectory }?.map { it.name }.orEmpty()
+        }.getOrDefault(emptyList())
+        return (fromItems + fromDisk).distinct().sorted()
+    }
+
+    fun publicVeloDlDir(): File {
+        @Suppress("DEPRECATION")
+        return File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            "VeloDL"
+        )
+    }
+
+    private fun sanitizeFileName(raw: String, fallback: String): String {
+        val cleaned = raw.trim()
+            .replace("✨", "")
+            .replace(Regex("""[/\\:*?"<>|\r\n]"""), " ")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+        if (cleaned.isBlank()) return fallback
+        val origExt = fallback.substringAfterLast('.', "")
+        val hasExt = origExt.isNotBlank() && cleaned.endsWith(".$origExt", ignoreCase = true)
+        val finalName = if (origExt.isNotBlank() && !hasExt) "$cleaned.$origExt" else cleaned
+        return finalName.take(140)
+    }
+
+    private fun sanitizeFolderPath(raw: String): String =
+        raw.trim().split('/')
+            .map { it.trim().replace("✨", "").replace(Regex("""[/\\:*?"<>|\r\n]"""), " ").trim() }
+            .filter { it.isNotBlank() && it != "." && it != ".." && !it.equals("VeloDL", ignoreCase = true) }
+            .joinToString("/")
+
+    private fun ensureUniqueTarget(dir: File, name: String): File {
+        val candidate = File(dir, name)
+        if (!candidate.exists()) return candidate
+        val base = name.substringBeforeLast('.', name)
+        val ext = name.substringAfterLast('.', "")
+        for (i in 2..99) {
+            val alt = if (ext.isNotBlank()) "$base ($i).$ext" else "$base ($i)"
+            val f = File(dir, alt)
+            if (!f.exists()) return f
+        }
+        return File(dir, "${base}_${System.currentTimeMillis()}" + if (ext.isNotBlank()) ".$ext" else "")
+    }
+
+    private fun renameSiblingSrt(srcVideo: File, dstVideo: File): Pair<String, String>? {
+        val parent = srcVideo.parentFile ?: return null
+        val srcBase = srcVideo.nameWithoutExtension
+        val dstBase = dstVideo.nameWithoutExtension
+        val srt = parent.listFiles()?.firstOrNull { f ->
+            f.isFile &&
+                f.extension.equals("srt", ignoreCase = true) &&
+                f.nameWithoutExtension.startsWith(srcBase, ignoreCase = true)
+        } ?: return null
+        val suffix = srt.name.removePrefix(srcBase)
+        val targetSrt = File(dstVideo.parentFile ?: parent, "$dstBase$suffix")
+        return srt.absolutePath to targetSrt.absolutePath
+    }
+
+    private fun resolveRealPathFromMediaStore(context: Context, uri: Uri): String? = runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME),
+            null, null, null
+        )?.use { c ->
+            if (!c.moveToFirst()) return@use null
+            val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+            val dataPath = if (dataIdx >= 0) c.getString(dataIdx) else null
+            if (!dataPath.isNullOrBlank()) return@use dataPath
+            val relIdx = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+            val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            val rel = if (relIdx >= 0) c.getString(relIdx) else null
+            val name = if (nameIdx >= 0) c.getString(nameIdx) else null
+            if (!rel.isNullOrBlank() && !name.isNullOrBlank()) {
+                @Suppress("DEPRECATION")
+                File(Environment.getExternalStorageDirectory(), "$rel$name").absolutePath
+            } else null
+        }
+    }.getOrNull()
+
+    private fun scanFiles(context: Context, paths: List<String>) {
+        if (paths.isEmpty()) return
+        runCatching {
+            MediaScannerConnection.scanFile(context, paths.toTypedArray(), null, null)
+        }
     }
 
     /** Deletes a library file; false when Android refuses the delete. */

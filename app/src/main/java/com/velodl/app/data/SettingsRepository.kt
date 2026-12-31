@@ -61,10 +61,13 @@ class SettingsRepository(private val context: Context) {
         val OPENCODE_MODEL = stringPreferencesKey("opencode_model")
         val AI_AUTO_TRANSLATE_TITLES = booleanPreferencesKey("ai_auto_translate_titles")
         val AI_AUTO_TRANSLATE_SRT = booleanPreferencesKey("ai_auto_translate_srt")
+        val AI_PHYSICAL_RENAME_ON_DISK = booleanPreferencesKey("ai_physical_rename_on_disk")
         val AI_AUTO_ORGANIZE_ON_DOWNLOAD = booleanPreferencesKey("ai_auto_organize_on_download")
         val AI_CHAT_AUTO_DOWNLOAD = booleanPreferencesKey("ai_chat_auto_download")
         val AI_FREE_MODELS_ONLY = booleanPreferencesKey("ai_free_models_only")
         val AI_WIFI_ONLY = booleanPreferencesKey("ai_wifi_only")
+        val CHANNEL_CHECK_HOURS = intPreferencesKey("channel_check_hours")
+        val CHANNEL_CHECK_WIFI_ONLY = booleanPreferencesKey("channel_check_wifi_only")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -135,10 +138,13 @@ class SettingsRepository(private val context: Context) {
                 ?: com.velodl.app.ai.AiClient.DEFAULT_OPENCODE_MODEL,
             aiAutoTranslateTitles = prefs[Keys.AI_AUTO_TRANSLATE_TITLES] ?: false,
             aiAutoTranslateSrt = prefs[Keys.AI_AUTO_TRANSLATE_SRT] ?: false,
+            aiPhysicalRenameOnDisk = prefs[Keys.AI_PHYSICAL_RENAME_ON_DISK] ?: true,
             aiAutoOrganizeOnDownload = prefs[Keys.AI_AUTO_ORGANIZE_ON_DOWNLOAD] ?: true,
             aiChatAutoDownload = prefs[Keys.AI_CHAT_AUTO_DOWNLOAD] ?: false,
             aiFreeModelsOnly = prefs[Keys.AI_FREE_MODELS_ONLY] ?: true,
-            aiWifiOnly = prefs[Keys.AI_WIFI_ONLY] ?: true
+            aiWifiOnly = prefs[Keys.AI_WIFI_ONLY] ?: true,
+            channelCheckHours = (prefs[Keys.CHANNEL_CHECK_HOURS] ?: 6).let { if (it <= 0) 0 else it.coerceIn(1, 24) },
+            channelCheckWifiOnly = prefs[Keys.CHANNEL_CHECK_WIFI_ONLY] ?: true
         )
     }
 
@@ -317,6 +323,19 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateAiWifiOnly(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AI_WIFI_ONLY] = enabled }
+    }
+
+    suspend fun updateAiPhysicalRenameOnDisk(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AI_PHYSICAL_RENAME_ON_DISK] = enabled }
+    }
+
+    suspend fun updateChannelCheckHours(hours: Int) {
+        val normalized = if (hours <= 0) 0 else hours.coerceIn(1, 24)
+        context.dataStore.edit { it[Keys.CHANNEL_CHECK_HOURS] = normalized }
+    }
+
+    suspend fun updateChannelCheckWifiOnly(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.CHANNEL_CHECK_WIFI_ONLY] = enabled }
     }
 
     suspend fun saveCustomPwaApps(apps: List<PwaApp>) {

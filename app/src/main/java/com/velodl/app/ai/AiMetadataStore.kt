@@ -94,6 +94,30 @@ class AiMetadataStore(private val context: Context) {
     }
 
     @Synchronized
+    fun migrateKey(oldKey: String, newKey: String, originalTitleFallback: String = "") {
+        if (oldKey.isBlank() || newKey.isBlank() || oldKey == newKey) return
+        val existing = _entries.value[oldKey] ?: return
+        val next = _entries.value.toMutableMap()
+        next.remove(oldKey)
+        next[newKey] = existing.copy(
+            key = newKey,
+            originalTitle = existing.originalTitle.ifBlank { originalTitleFallback },
+            updatedAt = System.currentTimeMillis()
+        )
+        _entries.value = next
+        runCatching { file.writeText(json.encodeToString(next)) }
+    }
+
+    @Synchronized
+    fun removeKey(key: String) {
+        if (key.isBlank() || key !in _entries.value) return
+        val next = _entries.value.toMutableMap()
+        next.remove(key)
+        _entries.value = next
+        runCatching { file.writeText(json.encodeToString(next)) }
+    }
+
+    @Synchronized
     fun resetUsage() {
         _usage.value = AiUsageStats()
         usagePrefs.edit().clear().apply()

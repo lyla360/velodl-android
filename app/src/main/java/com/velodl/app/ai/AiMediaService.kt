@@ -21,7 +21,8 @@ class AiMediaService(
     private val context: Context,
     val keyStore: AiKeyStore,
     val client: AiClient,
-    val metadataStore: AiMetadataStore
+    val metadataStore: AiMetadataStore,
+    val rulesStore: AiUndoAndRulesStore? = null
 ) {
 
     fun isWifiConnected(): Boolean {
@@ -47,7 +48,7 @@ class AiMediaService(
                 IllegalStateException("أضف مفتاح Gemini أو Groq أو رابط OpenCode أولاً من الإعدادات")
             )
         }
-        val cleaned = SrtProcessor.cleanRawTitle(rawTitle)
+        val cleaned = SrtProcessor.normalizeSeasonLabels(SrtProcessor.cleanRawTitle(rawTitle))
         if (!force && SrtProcessor.looksArabic(cleaned)) {
             metadataStore.saveTitle(mediaKey, rawTitle, cleaned)
             return@withContext Result.success(cleaned)
@@ -55,6 +56,7 @@ class AiMediaService(
 
         val prompt = """
 ترجم عنوان الفيديو التالي إلى العربية الفصحى المختصرة والواضحة والطبيعية، ونظّفه من أي كلمات زائدة أو إيموجي غير ضرورية.
+إذا كان العنوان يحتوي على رقم موسم أو حلقة مثل 第04季 أو 第12集 أو S04 فاجعله بصيغة واضحة مثل: الموسم 04 أو الحلقة 12.
 أرجع العنوان العربي فقط في سطر واحد بدون علامات اقتباس أو شرح.
 
 $cleaned
@@ -76,11 +78,79 @@ $cleaned
                 .lines()
                 .firstOrNull { it.isNotBlank() }
                 ?.trim(' ', '"', '\'', '«', '»')
+                ?.let { SrtProcessor.stripDecorativeEmoji(SrtProcessor.normalizeSeasonLabels(it)) }
                 .orEmpty()
                 .ifBlank { cleaned }
             metadataStore.saveTitle(mediaKey, rawTitle, arabic)
             arabic
         }
+    }
+
+    /**
+     * Translates a list of library titles in compact batches (10 per request) to save tokens
+     * and succeed reliably on free models. Returns map of uriString -> translated Arabic title.
+     */
+    suspend fun translateTitlesBatch(
+        items: List<Pair<String, String>>,
+        settings: AppSettings,
+        force: Boolean = false,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
+        if (!hasAnyConfiguredProvider(settings)) {
+            return@withContext Result.failure(
+                IllegalStateException("أضف مفتاح Gemini أو Groq أو رابط OpenCode أولاً من الإعدادات")
+            )
+        }
+        val targets = if (force) items else items.filter { (_, raw) -> SrtProcessor.hasForeignScript(raw) }
+        if (targets.isEmpty()) return@withContext Result.success(emptyMap())
+
+        val translated = LinkedHashMap<String, String>()
+        val chunks = targets.chunked(10)
+        var done = 0
+        for (chunk in chunks) {
+            onProgress(done, targets.size)
+            val lines = chunk.mapIndexed { idx, (_, raw) ->
+                val clean = SrtProcessor.normalizeSeasonLabels(SrtProcessor.cleanRawTitle(raw))
+                    .replace("\\", " ")
+                    .replace("\"", "'")
+                """{"id":$idx,"t":"$clean"}"""
+            }.joinToString(",\n")
+            val prompt = """
+ترجم عناوين الفيديوهات التالية (صينية/إنجليزية/أجنبية) إلى العربية الفصحى المختصرة والواضحة والطبيعية.
+- حافظ على أرقام المواسم والحلقات مثل "الموسم 04" أو "الحلقة 12" أو "الموسم 1-5".
+- لا تضع أي إيموجي أو امتدادات ملفات (.mp4) في النتيجة.
+- أرجع مصفوفة JSON فقط بهذا الشكل:
+[{"id":0,"ar":"العنوان العربي النظيف"}]
+
+[$lines]
+            """.trim()
+
+            val res = client.complete(
+                prompt = prompt,
+                systemInstruction = "أنت مترجم عناوين فيديو محترف. أرجع مصفوفة JSON صالحة فقط.",
+                providerMode = AiProvider.fromId(settings.aiProviderMode),
+                geminiModel = settings.geminiModel,
+                groqModel = settings.groqModel,
+                opencodeBaseUrl = settings.opencodeBaseUrl,
+                opencodeModel = settings.opencodeModel,
+                temperature = 0.2
+            )
+            val parsed = res.getOrNull()?.let { AiActionParser.parseBatchTranslations(it.text) }.orEmpty()
+            chunk.forEachIndexed { idx, (key, raw) ->
+                val ar = parsed[idx]
+                if (!ar.isNullOrBlank()) {
+                    metadataStore.saveTitle(key, raw, ar)
+                    translated[key] = ar
+                } else {
+                    // Graceful fallback for single item if batch JSON dropped it
+                    val single = translateTitle(key, raw, settings, force = true).getOrNull()
+                    if (!single.isNullOrBlank()) translated[key] = single
+                }
+            }
+            done += chunk.size
+        }
+        onProgress(targets.size, targets.size)
+        Result.success(translated)
     }
 
     suspend fun translateSrtContent(
@@ -255,34 +325,41 @@ $folderSummary
     /** Proposes smart folder & filename moves for existing library items (previewed before applying). */
     suspend fun proposeLibraryOrganization(
         items: List<LocalMediaItem>,
-        settings: AppSettings
+        settings: AppSettings,
+        extraInstruction: String = ""
     ): Result<List<LibraryMoveProposal>> = withContext(Dispatchers.IO) {
         if (!hasAnyConfiguredProvider(settings)) {
             return@withContext Result.failure(
                 IllegalStateException("أضف مفتاح Gemini أو Groq أو رابط OpenCode أولاً من الإعدادات")
             )
         }
-        val batch = items.take(25)
+        val batch = items.take(30)
         if (batch.isEmpty()) {
             return@withContext Result.success(emptyList())
         }
         val folderSummary = buildFolderSnapshot(items)
+        val rulesText = rulesStore?.formatRulesForPrompt() ?: "(لا توجد قواعد مخصصة)"
         val itemLines = batch.mapIndexed { idx, item ->
             val currentFolder = item.folderLabel.substringAfterLast('/').ifBlank { "VeloDL" }
-            """{"id":$idx,"folder":"$currentFolder","name":"${SrtProcessor.cleanRawTitle(item.name).replace("\"", "'")}"}"""
+            val clean = SrtProcessor.normalizeSeasonLabels(SrtProcessor.cleanRawTitle(item.name)).replace("\"", "'")
+            """{"id":$idx,"folder":"$currentFolder","name":"$clean"}"""
         }.joinToString(",\n")
+        val instructionLine = if (extraInstruction.isNotBlank()) "\nطلب المستخدم الإضافي: $extraInstruction" else ""
 
         val prompt = """
-أنت منظم مكتبة فيديو ذكي.
+أنت منظم مكتبة فيديو ذكي داخل VeloDL.
 المجلدات الحالية:
 $folderSummary
+
+قواعد المستخدم المحفوظة:
+$rulesText$instructionLine
 
 قائمة الملفات المطلوب تنظيمها وإعادة تسميتها:
 [$itemLines]
 
 لكل ملف:
-- اختر أنسب مجلد (طابق مجلداً موجوداً إن أمكن، أو أنشئ تصنيفاً واضحاً قصيراً).
-- اقترح اسماً نظيفاً ومختصراً بالعربية أو اللغة الأصلية النظيفة (بدون امتداد وبدون 20K views أو [4K]).
+- اختر أنسب مجلد (طابق مجلداً موجوداً أو أنشئ تصنيفاً عربياً واضحاً وقصيراً).
+- اقترح اسماً عربياً نظيفاً ومختصراً (ترجم الصينية/الأجنبية للعربية مع إبقاء أرقام المواسم مثل "الموسم 04"، وبدون امتداد أو إيموجي).
 أرجع مصفوفة JSON فقط:
 [{"id":0,"folder":"التصنيف","name":"الاسم النظيف","reason":"..."}]
         """.trim()
@@ -316,17 +393,19 @@ $folderSummary
                     newBaseName = targetBase,
                     extension = ext,
                     mimeType = item.mimeType,
-                    sizeBytes = item.sizeBytes
+                    sizeBytes = item.sizeBytes,
+                    arabicDisplayTitle = targetBase
                 )
             }
         }
     }
 
-    /** Sends one chat turn to AI and parses structured intent (search / download / organize / reply). */
+    /** Sends one chat turn to AI and parses structured agent intent (with real app tools!). */
     suspend fun chatTurn(
         history: List<AiChatMessage>,
         userMessage: String,
-        settings: AppSettings
+        settings: AppSettings,
+        librarySummary: String = ""
     ): Result<AiChatIntent> = withContext(Dispatchers.IO) {
         if (!hasAnyConfiguredProvider(settings)) {
             return@withContext Result.failure(
@@ -336,32 +415,53 @@ $folderSummary
         val recent = history.takeLast(6).joinToString("\n") { msg ->
             (if (msg.isUser) "المستخدم: " else "المساعد: ") + msg.text.take(240)
         }
+        val rulesText = rulesStore?.formatRulesForPrompt() ?: "(لا توجد)"
         val prompt = """
 سياق المحادثة:
 $recent
-المستخدم: $userMessage
+حالة المكتبة الحالية:
+${librarySummary.ifBlank { "(غير محمّلة)" }}
+قواعد المستخدم المحفوظة:
+$rulesText
 
-أنت مساعد VeloDL الذكي داخل تطبيق تحميل فيديو على أندرويد.
-حلّل طلب المستخدم وأرجع كائن JSON فقط بدون أي شرح خارج JSON:
-- إذا طلب البحث عن فيديو/مقطع/درس/قرآن/أنمي:
-  {"action":"search","query":"عبارة بحث قصيرة واضحة ليوتيوب","audio_only":false,"max_height":720,"subtitles":false,"reply":"رد عربي لطيف قصير"}
-- إذا أعطى رابطاً مباشراً للتحميل:
-  {"action":"download","url":"https://...","audio_only":false,"max_height":720,"subtitles":false,"reply":"رد عربي قصير"}
-- إذا طلب ترتيب/تصنيف/تنظيم المكتبة:
-  {"action":"organize","reply":"رد عربي قصير"}
-- لأي سؤال عادي آخر:
-  {"action":"reply","reply":"إجابة عربية مختصرة ومفيدة"}
+طلب المستخدم الجديد: $userMessage
+
+أنت وكيل VeloDL الذكي داخل تطبيق تحميل فيديو على أندرويد. لديك صلاحيات حقيقية داخل التطبيق:
+1. ترجمة عناوين المكتبة للعربية وتغيير أسماء الملفات فعلياً على الجهاز!
+2. البحث داخل المكتبة والملفات المحلية.
+3. نقل/إعادة تسمية/ترتيب الملفات وإنشاء مجلدات داخل مجلد التحميل Downloads/VeloDL.
+4. حذف ملفات من المكتبة (يعرض تأكيداً قبل الحذف).
+5. البحث في YouTube وتحميل فيديو أو صوت MP3.
+6. البحث في الإنترنت (الويب).
+7. متابعة قنوات YouTube وإرسال إشعارات عند نشر حلقات جديدة.
+8. حفظ قواعد ترتيب دائمة للمستخدم، والتراجع عن آخر تعديل أسماء.
+
+لا تقل أبداً إن ميزة الترجمة أو إدارة الملفات غير متوفرة! أرجع كائن JSON واحد فقط حسب الأنسب:
+- ترجمة العناوين/أسماء الملفات: {"action":"translate_titles","scope":"chinese|foreign|all","rename_files":true,"reply":"..."}
+- ترتيب/تنظيم المكتبة: {"action":"organize","instruction":"طلب المستخدم","reply":"..."}
+- بحث في المكتبة: {"action":"search_library","query":"كلمة أو اسم قناة","filter":"all|foreign|large|audio|video","reply":"..."}
+- نقل أو إعادة تسمية: {"action":"move_or_rename","match":"كلمة مطابقة للملفات أو القناة","folder":"اسم المجلد الجديد","name":"","reply":"..."}
+- إنشاء مجلد: {"action":"create_folder","folder":"اسم المجلد","reply":"..."}
+- حذف ملفات: {"action":"delete","match":"كلمة مطابقة","reply":"..."}
+- بحث يوتيوب: {"action":"search","query":"عبارة البحث","audio_only":false,"max_height":720,"subtitles":false,"reply":"..."}
+- بحث إنترنت/ويب: {"action":"web_search","query":"عبارة البحث","reply":"..."}
+- تحميل رابط مباشر: {"action":"download","url":"https://...","audio_only":false,"max_height":720,"subtitles":false,"reply":"..."}
+- متابعة قناة: {"action":"follow_channel","target":"رابط القناة أو @handle أو اسمها","auto_download":false,"reply":"..."}
+- فحص الحلقات الجديدة: {"action":"check_episodes","reply":"..."}
+- حفظ قاعدة ترتيب: {"action":"save_rule","rule":"نص القاعدة","reply":"..."}
+- تراجع عن آخر تسمية/نقل: {"action":"undo","reply":"..."}
+- سؤال عام: {"action":"reply","reply":"إجابة عربية مختصرة ومفيدة"}
         """.trim()
 
         val res = client.complete(
             prompt = prompt,
-            systemInstruction = "أرجع JSON صالح فقط حسب الصيغة المطلوبة.",
+            systemInstruction = "أنت وكيل أدوات JSON فقط. أرجع كائن JSON صالح بدون أي شرح خارجه.",
             providerMode = AiProvider.fromId(settings.aiProviderMode),
             geminiModel = settings.geminiModel,
             groqModel = settings.groqModel,
             opencodeBaseUrl = settings.opencodeBaseUrl,
             opencodeModel = settings.opencodeModel,
-            temperature = 0.25
+            temperature = 0.2
         )
         res.map { AiActionParser.parseChatIntent(it.text, userMessage) }
     }
